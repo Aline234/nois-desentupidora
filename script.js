@@ -14,6 +14,10 @@
     apiEndpoint: '/api/verify-turnstile',
     qualificationSteps: ['service', 'neighborhood', 'urgency']
   };
+  const directContact = [
+    'www.noisdesentupidora.com.br',
+    'nois-desentupidora-teste-aline-9883.vercel.app'
+  ].includes(window.location.hostname);
 
   // Estado da pré-qualificação
   let qualificationState = {
@@ -205,9 +209,9 @@
     pushDataLayer('whatsapp_redirect', {
       event_category: 'conversion',
       event_label: 'whatsapp_redirect_initiated',
-      service: qualification.service,
-      urgency: qualification.urgency,
-      has_neighborhood: !!qualification.neighborhood,
+      service: qualification?.service ?? null,
+      urgency: qualification?.urgency ?? null,
+      has_neighborhood: !!qualification?.neighborhood,
       page_location: window.location.href
     });
   }
@@ -336,8 +340,8 @@
       `;
     } else if (stepName === 'turnstile') {
       contentHtml = `
-        <h3>Quase lá!</h3>
-        <p class="step-subtitle">Verificando se você não é um robô...</p>
+        <h3>${directContact ? 'Preparando o WhatsApp' : 'Quase lá!'}</h3>
+        <p class="step-subtitle" role="status">Verificando se você não é um robô...</p>
         <div class="turnstile-wrapper" id="turnstile-widget"></div>
         <p class="turnstile-notice">Esta verificação protege seu atendimento contra spam.</p>
       `;
@@ -462,7 +466,11 @@
           widgetTimeout = setTimeout(() => fail('A verificação demorou demais. Tente novamente.'), 120000);
           turnstileWidgetId = window.turnstile.render('#turnstile-widget', {
             sitekey: CONFIG.turnstileSiteKey,
-            action: 'qualification',
+            action: directContact ? 'whatsapp_contact' : 'qualification',
+            ...(directContact && {
+              appearance: 'interaction-only',
+              size: $('#turnstile-widget').parentElement.clientWidth < 300 ? 'compact' : 'normal'
+            }),
             theme: 'light',
             retry: 'never',
             callback: token => { if (valid()) processQualification(token, session, view); },
@@ -579,7 +587,7 @@
       <p class="step-subtitle" role="status">Validando segurança e preparando seu atendimento</p>
       <div class="loading-spinner" aria-label="Carregando"></div>
     `;
-    const qualification = {
+    const qualification = directContact ? null : {
       service: sanitizeInput(qualificationState.service),
       neighborhood: sanitizeInput(qualificationState.neighborhood),
       urgency: sanitizeInput(qualificationState.urgency)
@@ -589,7 +597,7 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
-        body: JSON.stringify({ token, qualification })
+        body: JSON.stringify(directContact ? { token, mode: 'direct' } : { token, qualification })
       });
       if (!ownsRequest()) return;
       let data;
@@ -609,6 +617,19 @@
         throw new Error('O endereço de atendimento retornado é inválido.');
       }
       phase = 'success';
+      if (directContact) {
+        $('#progress-text').textContent = 'Verificação concluída';
+        body.innerHTML = `
+          <h3 tabindex="-1">Abrindo o WhatsApp</h3>
+          <p class="step-subtitle">Se o WhatsApp não abrir, toque no botão abaixo.</p>
+          <a class="btn btn-primary btn-whatsapp-final" id="whatsapp-fallback">Abrir WhatsApp</a>
+        `;
+        $('#whatsapp-fallback').href = url.href;
+        $('h3', body).focus();
+        trackWhatsAppRedirect();
+        window.location.assign(url.href);
+        return;
+      }
       trackQualificationCompleted(qualification);
       $('#progress-text').textContent = 'Verificação concluída';
       body.innerHTML = `
@@ -688,8 +709,19 @@
       whatsappRedirect: false
     };
 
-    // Disparar evento whatsapp_intent
-    trackWhatsAppIntent(source);
+    if (directContact) {
+      pushDataLayer('whatsapp_click', {
+        event_category: 'engagement',
+        event_label: 'whatsapp_button_click',
+        source
+      });
+      $('#qual-title').textContent = 'Atendimento pelo WhatsApp';
+      $('#qual-subtitle').hidden = true;
+      $('.progress-bar', modal).hidden = true;
+      $('.qualification-footer', modal).style.display = 'none';
+    } else {
+      trackWhatsAppIntent(source);
+    }
 
     // Abrir modal
     modal.style.display = 'flex';
@@ -706,8 +738,7 @@
       }
     });
 
-    // Render primeiro passo
-    goToStep('service');
+    goToStep(directContact ? 'turnstile' : 'service');
 
     // Bind footer buttons (usar onclick para evitar duplicação)
     const btnNext = $('#btn-next');

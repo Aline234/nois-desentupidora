@@ -64,13 +64,19 @@ let checks = 0;
 async function main() {
   if (!fs.existsSync(executable)) throw new Error('Defina CHROME_PATH para Chrome/Chromium instalado.');
   const visualMode = process.argv.includes('--visual');
-  const httpMode = process.argv.includes('--http') || visualMode;
+  const productionDirect = process.argv.includes('--whatsapp-production');
+  const directMode = productionDirect || process.argv.includes('--whatsapp-preview');
+  const directEnvironment = productionDirect ? 'production' : 'preview';
+  const httpMode = process.argv.includes('--http') || visualMode || directMode;
   const consentMode = process.argv.includes('--consent');
   const gtmPreviewMode = process.argv.includes('--gtm-preview');
   const nodeApi = httpMode ? await require('./helpers/http-function.cjs').createHttpFunction() : null;
   const {policyFor,previewHost}=require('./helpers/vercel-policy.cjs');
-  const policy = policyFor(gtmPreviewMode?previewHost:'www.noisdesentupidora.com.br');
+  const productionHost = 'www.noisdesentupidora.com.br';
+  const directHost = productionDirect ? productionHost : previewHost;
+  const policy = policyFor(directMode ? directHost : gtmPreviewMode ? previewHost : productionHost);
   const externalRequests=new Set();
+  let whatsappNavigations=0;
   const scriptCounts = new Map();
   let resourceMode = 'normal';
   const server = http.createServer((req, res) => {
@@ -115,8 +121,10 @@ async function main() {
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  const base = 'http://127.0.0.1:' + server.address().port;
+  const localBase = 'http://127.0.0.1:' + server.address().port;
+  const base = directMode ? 'https://' + directHost : localBase;
   if (nodeApi) process.env.ALLOWED_ORIGIN = base;
+  if (directMode) nodeApi.directContact(directEnvironment,directHost);
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'nois-browser-test-'));
   const chrome = spawn(executable, [
     '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
@@ -143,17 +151,39 @@ async function main() {
       const message = JSON.parse(event.data);
       if (message.method === 'Fetch.requestPaused') {
         // Intercepta qualquer URL externa: os testes não enviam dados ao Google/Cloudflare.
+        const {request,requestId}=message.params;
+        const url=new URL(request.url);
+        if (directMode && url.origin===base) {
+          // .app exige HTTPS no Chrome. Encaminha apenas para o servidor local de teste.
+          const headers={...request.headers};
+          const options={method:request.method,headers,body:request.postData,redirect:'manual'};
+          nodeApi.fetch(localBase+url.pathname+url.search,options).then(async response=>{
+            const responseHeaders=[...response.headers]
+              .filter(([name])=>!['transfer-encoding','connection','keep-alive'].includes(name))
+              .map(([name,value])=>({name,value}));
+            await send('Fetch.fulfillRequest',{
+              requestId,responseCode:response.status,responseHeaders,
+              body:Buffer.from(await response.arrayBuffer()).toString('base64')
+            },message.sessionId);
+          }).catch(error=>{
+            console.error(error);
+            return send('Fetch.failRequest',{requestId,errorReason:'Failed'},message.sessionId);
+          }).catch(console.error);
+          return;
+        }
         externalRequests.add(message.params.request.url);
         const image = message.params.resourceType === 'Image';
         const stylesheet = message.params.resourceType === 'Stylesheet';
         const font = message.params.resourceType === 'Font';
+        const whatsapp = directMode && new URL(message.params.request.url).hostname === 'wa.me';
+        if (whatsapp && message.params.resourceType === 'Document') whatsappNavigations++;
         const body = image
           ? 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='
-          : Buffer.from(stylesheet?':root { --gtm-preview-csp-test: allowed; }':font?'font-network-fixture':'// CSP test fixture').toString('base64');
+          : Buffer.from(whatsapp?'<!doctype html><title>WhatsApp interceptado no teste</title>':stylesheet?':root { --gtm-preview-csp-test: allowed; }':font?'font-network-fixture':'// CSP test fixture').toString('base64');
         send('Fetch.fulfillRequest', {
           requestId: message.params.requestId, responseCode: 200,
           responseHeaders: [
-            {name:'Content-Type',value:image?'image/png':stylesheet?'text/css':font?'font/woff2':'application/javascript'},
+            {name:'Content-Type',value:whatsapp?'text/html':image?'image/png':stylesheet?'text/css':font?'font/woff2':'application/javascript'},
             {name:'Access-Control-Allow-Origin',value:'*'}
           ], body
         }, message.sessionId).catch(console.error);
@@ -179,7 +209,7 @@ async function main() {
     await call('Page.enable');
     await call('Page.bringToFront');
     await call('Fetch.enable', {patterns:[{urlPattern:'https://*',requestStage:'Request'}]});
-    await call('Page.addScriptToEvaluateOnNewDocument', {source: 'window.__documentId=crypto.randomUUID(); window.__cspViolations=[]; document.addEventListener("securitypolicyviolation",e=>window.__cspViolations.push({directive:e.effectiveDirective,blocked:e.blockedURI}));'});
+    await call('Page.addScriptToEvaluateOnNewDocument', {source: 'window.__documentId=[...crypto.getRandomValues(new Uint32Array(4))].join("-"); window.__cspViolations=[]; document.addEventListener("securitypolicyviolation",e=>window.__cspViolations.push({directive:e.effectiveDirective,blocked:e.blockedURI}));'});
 
     async function evaluate(expression) {
       const result = await call('Runtime.evaluate', { expression: 'eval(' + JSON.stringify(expression) + ')', awaitPromise: true, returnByValue: true });
@@ -219,6 +249,80 @@ async function main() {
     }
     async function verify(token) {
       await evaluate('window.__widgets.at(-1).options.callback(' + JSON.stringify(token) + ')');
+    }
+    if (directMode) {
+      const intents='dataLayer.filter(item=>item.event==="whatsapp_click")';
+      const noOldEvents='!dataLayer.some(item=>["whatsapp_intent","qualification_completed","lead_qualified","whatsapp_redirect"].includes(item.event))';
+      const message='Olá! Gostaria de solicitar um orçamento com a Nóis Desentupidora.';
+      for (const [page,buttons] of [
+        ['/index.html',['header','hero','preco','float']],
+        ['/termos.html',['header','float']]
+      ]) {
+        await navigate(page);
+        for (const button of buttons) {
+          await click('#botao-whatsapp-'+button);
+          await check(directEnvironment+' '+page+' '+button+': botão começa no Turnstile',
+            'document.querySelector("#qual-body").dataset.currentStep==="turnstile" && !document.querySelector("#options-grid,#neighborhood-input")');
+          await click('#qual-close');
+        }
+      }
+      for (const [width,height,page,button] of [
+        [1440,900,'/index.html','#botao-whatsapp-preco'],
+        [375,667,'/termos.html','#botao-whatsapp-header']
+      ]) {
+        const mobile=width<768;
+        const scenario=directEnvironment+' '+width+'px';
+        await call('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile});
+        await navigate(page);
+        if (mobile) {
+          const acceptedDocument=await evaluate('__documentId');
+          await click('#cookie-reject');
+          await wait('__documentId!=='+JSON.stringify(acceptedDocument)+' && document.readyState==="complete" && !!window.noisConsent && !noisConsent.canMeasure()');
+        }
+        await evaluate(`window.__useHttpApi=true;
+          const observed=[];
+          sessionStorage.setItem("observedDirectEvents","[]");
+          const originalPush=dataLayer.push.bind(dataLayer);
+          dataLayer.push=(...items)=>{
+            for(const item of items) if(item.event) observed.push(item.event);
+            sessionStorage.setItem("observedDirectEvents",JSON.stringify(observed));
+            return originalPush(...items);
+          };
+          void 0;`);
+        await click(button);
+        await click(button);
+        await wait('window.__widgets.length===1');
+        await check(scenario+': contato vai direto à verificação',
+          '__widgets[0].options.action==="whatsapp_contact" && __widgets[0].options.appearance==="interaction-only" && document.querySelector("#qual-body").dataset.currentStep==="turnstile" && !document.querySelector("#options-grid,#neighborhood-input,#whatsapp-fallback")');
+        await check(scenario+': evento único e apenas com consentimento',
+          (mobile?intents+'.length===0 && !noisConsent.canMeasure()':intents+'.length===1 && '+intents+'[0].source==="price"')+' && '+noOldEvents);
+
+        nodeApi.state.success=false;
+        await verify('direct-failure-'+width);
+        await wait('!!document.querySelector("#retry-turnstile")');
+        await check(scenario+': falha da API mantém o usuário na página',
+          '__httpResponse.status===403 && !__httpResponse.data.whatsappUrl && !document.querySelector("#whatsapp-fallback")');
+        nodeApi.state.success=true;
+        await click('#retry-turnstile');
+        await wait('window.__widgets.length===2');
+        await check(scenario+': tentar novamente não duplica mensuração',
+          intents+'.length==='+Number(!mobile)+' && '+noOldEvents);
+        const navigationCount=whatsappNavigations;
+        const validationCount=nodeApi.state.verifications;
+        const token=JSON.stringify('direct-success-'+width);
+        await evaluate('const callback=__widgets.at(-1).options.callback;callback('+token+');callback('+token+');');
+        await wait('location.hostname==="wa.me" && document.title==="WhatsApp interceptado no teste"');
+        await check(scenario+': abertura na mesma aba e texto pré-preenchido',
+          'location.pathname==="/5511950566792" && new URL(location.href).searchParams.get("text")==='+JSON.stringify(message));
+        await call('Page.navigate',{url:base+page});
+        await wait('location.href==='+JSON.stringify(base+page)+' && document.readyState==="complete"');
+        assert.equal(whatsappNavigations,navigationCount+1,scenario);
+        assert.equal(nodeApi.state.verifications,validationCount+1,scenario);
+        await check(scenario+': redirecionamento único e sem evento de qualificação',
+          'sessionStorage.getItem("observedDirectEvents")==='+JSON.stringify(JSON.stringify(mobile?[]:['whatsapp_click','whatsapp_redirect'])));
+      }
+      console.log('WhatsApp direto em '+directEnvironment+': '+checks+' verificações. Navegação em Chrome com destino interceptado e função Node real.');
+      await send('Browser.close'); return;
     }
     if (visualMode) {
       const directory=path.join(root,'output','playwright');
@@ -519,6 +623,7 @@ async function main() {
     await check('ESC fecha e restaura foco', '!document.querySelector("#qualification-modal").classList.contains("open") && document.activeElement.id==="botao-whatsapp-hero"');
     await evaluate('window.__viewportDescriptor=Object.getOwnPropertyDescriptor(window,"visualViewport");window.__testViewport=Object.assign(new EventTarget(),{height:667,offsetTop:0,scale:1});Object.defineProperty(window,"visualViewport",{value:__testViewport,configurable:true});void 0');
     await click('#botao-whatsapp-hero');
+    await wait('document.querySelector("#qualification-modal").classList.contains("open")');
     await click('[data-value="esgoto"]'); await click('#btn-next');
     await evaluate('document.querySelector("#neighborhood-input").focus();__testViewport.height=360;__testViewport.offsetTop=24;__testViewport.dispatchEvent(new Event("resize"))');
     await check('área visível reduzida: campo focado e ações acessíveis',

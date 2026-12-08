@@ -7,14 +7,17 @@ const handler = require('../../api/verify-turnstile.js');
 
 async function createHttpFunction() {
   const originalFetch = global.fetch;
-  const keys = ['TURNSTILE_SECRET_KEY','EXPECTED_HOSTNAME','EXPECTED_HOSTNAMES','ALLOWED_ORIGIN','WHATSAPP_NUMBER','WHATSAPP_MESSAGE_EMOJIS'];
+  const keys = ['TURNSTILE_SECRET_KEY','EXPECTED_HOSTNAME','EXPECTED_HOSTNAMES','ALLOWED_ORIGIN','WHATSAPP_NUMBER','WHATSAPP_MESSAGE_EMOJIS','VERCEL_ENV'];
   const saved = Object.fromEntries(keys.map(key => [key,process.env[key]]));
   Object.assign(process.env, {
     TURNSTILE_SECRET_KEY:'local-http-test-only', EXPECTED_HOSTNAMES:'noisdesentupidora.com.br',
     ALLOWED_ORIGIN:'https://noisdesentupidora.com.br', WHATSAPP_NUMBER:'5511950566792',
-    WHATSAPP_MESSAGE_EMOJIS:'false'
+    WHATSAPP_MESSAGE_EMOJIS:'false', VERCEL_ENV:'production'
   });
-  const state = { success:true, cloudflareStatus:200, verifications:0 };
+  const state = {
+    success:true, cloudflareStatus:200, verifications:0,
+    hostname:'noisdesentupidora.com.br', action:'qualification'
+  };
   const server = http.createServer(async (req,res) => {
     if (req.url === '/siteverify') {
       const chunks = [];
@@ -24,7 +27,7 @@ async function createHttpFunction() {
       res.writeHead(state.cloudflareStatus,{'Content-Type':'application/json; charset=utf-8'});
       res.end(JSON.stringify({
         success:state.success && form.get('secret')==='local-http-test-only',
-        hostname:'noisdesentupidora.com.br',action:'qualification'
+        hostname:state.hostname,action:state.action
       }), 'utf8');
     } else {
       await handle(req,res);
@@ -59,6 +62,12 @@ async function createHttpFunction() {
   return {
     base, handle, state, fetch:originalFetch,
     emojis(enabled) { process.env.WHATSAPP_MESSAGE_EMOJIS=String(enabled); },
+    directContact(environment, hostname) {
+      process.env.VERCEL_ENV=environment;
+      process.env.EXPECTED_HOSTNAMES += ',' + hostname;
+      state.hostname=hostname;
+      state.action='whatsapp_contact';
+    },
     async close() {
       global.fetch=originalFetch;
       for (const key of keys) {

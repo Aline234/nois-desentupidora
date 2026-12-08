@@ -2,13 +2,18 @@
 // VERCEL SERVERLESS FUNCTION - Verificação Turnstile
 // =========================
 // Endpoint: POST /api/verify-turnstile
-// Body: { token: string, qualification: { service: string, neighborhood: string, urgency: string } }
+// Body: { token, qualification } ou { token, mode: 'direct' } nos hosts autorizados.
 // Response: { success: boolean, whatsappUrl?: string, error?: string, message?: string }
 
 // Limitação local por instância aquecida; não garante controle global na Vercel.
 const rateLimitMap = new Map();
 const RATE_LIMIT_WINDOW = 60 * 1000; // 1 minuto
 const RATE_LIMIT_MAX_REQUESTS = 10; // máx 10 req/min por IP
+const DIRECT_HOST_BY_ENV = new Map([
+  ['production', 'www.noisdesentupidora.com.br'],
+  ['preview', 'nois-desentupidora-teste-aline-9883.vercel.app']
+]);
+const DIRECT_MESSAGE = 'Olá! Gostaria de solicitar um orçamento com a Nóis Desentupidora.';
 
 function checkRateLimit(ip) {
   const now = Date.now();
@@ -122,7 +127,12 @@ module.exports = async function handler(req, res) {
     if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
       return res.status(400).json({ success: false, error: 'Corpo da requisição inválido' });
     }
-    const { token, qualification } = req.body;
+    const { token, qualification, mode } = req.body;
+    const directContact = mode === 'direct';
+    const directHostname = DIRECT_HOST_BY_ENV.get(process.env.VERCEL_ENV);
+    if (directContact && (!directHostname || (origin && origin !== `https://${directHostname}`))) {
+      return res.status(403).json({ success: false, error: 'Contato direto indisponível neste ambiente' });
+    }
 
     // Validação básica do token
     if (!token || typeof token !== 'string' || token.length < 10 || token.length > 2048) {
@@ -132,16 +142,13 @@ module.exports = async function handler(req, res) {
       });
     }
 
-    // Validar pré-qualificação
-    const qualValidation = validateQualification(qualification);
-    if (!qualValidation.valid) {
+    const qualValidation = directContact ? null : validateQualification(qualification);
+    if (qualValidation && !qualValidation.valid) {
       return res.status(400).json({
         success: false,
         error: qualValidation.error
       });
     }
-
-    const { service, neighborhood, urgency } = qualValidation;
 
     // Verificar Turnstile na Cloudflare
     const secretKey = process.env.TURNSTILE_SECRET_KEY;
@@ -186,7 +193,9 @@ module.exports = async function handler(req, res) {
       && hostname.length <= 253
       && hostname.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))
       && allowedHostnames.includes(hostname.toLowerCase());
-    if (turnstileData.success !== true || !validHostname || turnstileData.action !== 'qualification') {
+    const expectedAction = directContact ? 'whatsapp_contact' : 'qualification';
+    if (turnstileData.success !== true || !validHostname || turnstileData.action !== expectedAction
+        || (directContact && hostname.toLowerCase() !== directHostname)) {
       return res.status(403).json({
         success: false,
         error: 'Falha na verificação de segurança. Realize uma nova verificação.'
@@ -200,22 +209,24 @@ module.exports = async function handler(req, res) {
       return res.status(500).json({ success: false, error: 'Configuração do atendimento inválida' });
     }
 
-    // Montar mensagem dinâmica baseada na pré-qualificação
-    const message = montarMensagemQualificada({ service, neighborhood, urgency });
+    const message = directContact ? DIRECT_MESSAGE : montarMensagemQualificada(qualValidation);
     const encodedMessage = encodeURIComponent(message);
 
     // URL final do WhatsApp
     const whatsappUrl = `https://wa.me/${WHATSAPP_NUMBER}?text=${encodedMessage}`;
 
-    // Log para auditoria (sem expor o número real nos logs)
-    console.log('Pré-qualificação validada:', {
-      service,
-      neighborhood: neighborhood ? 'provided' : 'missing',
-      urgency,
-      timestamp: new Date().toISOString(),
-      hostname: turnstileData.hostname,
-      action: turnstileData.action
-    });
+    if (qualValidation) {
+      // Preserva o registro de pré-qualificação apenas quando as respostas foram fornecidas.
+      const { service, neighborhood, urgency } = qualValidation;
+      console.log('Pré-qualificação validada:', {
+        service,
+        neighborhood: neighborhood ? 'provided' : 'missing',
+        urgency,
+        timestamp: new Date().toISOString(),
+        hostname: turnstileData.hostname,
+        action: turnstileData.action
+      });
+    }
 
     return res.status(200).json({
       success: true,

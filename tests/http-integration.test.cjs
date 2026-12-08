@@ -2,14 +2,15 @@
 const {test,before,after}=require('node:test');
 const assert=require('node:assert/strict');
 const {createHttpFunction}=require('./helpers/http-function.cjs');
+const {previewHost}=require('./helpers/vercel-policy.cjs');
 let fixture;
 let serial=0;
 const qualification={service:'calha',neighborhood:'São João & Água Branca + Centro #1 (100%)',urgency:'emergencia'};
 before(async()=>{fixture=await createHttpFunction();});
 after(async()=>{await fixture.close();});
-async function request(body={token:'http-test-token-12345',qualification}) {
+async function request(body={token:'http-test-token-12345',qualification}, origin) {
   return fixture.fetch(fixture.base+'/api/verify-turnstile',{
-    method:'POST',headers:{'Content-Type':'application/json','x-forwarded-for':'203.0.113.'+(++serial)},
+    method:'POST',headers:{'Content-Type':'application/json','x-forwarded-for':'203.0.113.'+(++serial),...(origin && {origin})},
     body:JSON.stringify(body)
   });
 }
@@ -19,6 +20,64 @@ async function decodeResponse(response) {
   const raw=new TextDecoder('utf-8',{fatal:true}).decode(bytes);
   assert.ok(!raw.includes('\uFFFD'));
   return {bytes,raw,data:JSON.parse(raw)};
+}
+
+for(const [environment,hostname,otherHostname] of [
+  ['production','www.noisdesentupidora.com.br',previewHost],
+  ['preview',previewHost,'www.noisdesentupidora.com.br']
+]){
+  test('HTTP real: contato direto valida ambiente, origem, hostname e action em '+environment,async()=>{
+    const body={token:'http-direct-token-12345',mode:'direct'};
+    const origin='https://'+hostname;
+    const checkDenied=async(status,payload=body,requestOrigin=origin)=>{
+      const response=await request(payload,requestOrigin);
+      assert.equal(response.status,status);
+      assert.equal((await decodeResponse(response)).data.whatsappUrl,undefined);
+    };
+    const savedEnv=process.env.VERCEL_ENV;
+    const savedHosts=process.env.EXPECTED_HOSTNAMES;
+    const savedOrigins=process.env.ALLOWED_ORIGIN;
+    const savedState={...fixture.state};
+    try {
+      process.env.ALLOWED_ORIGIN=[origin,'https://'+otherHostname,'https://noisdesentupidora.com.br'].join(',');
+      process.env.VERCEL_ENV='development';
+      await checkDenied(403);
+      assert.equal(fixture.state.verifications,savedState.verifications);
+      fixture.directContact(environment,hostname);
+      process.env.EXPECTED_HOSTNAMES+=','+otherHostname;
+      await checkDenied(403,body,'https://'+otherHostname);
+      assert.equal(fixture.state.verifications,savedState.verifications);
+      await checkDenied(400,{mode:'direct'});
+      fixture.state.action='qualification';
+      await checkDenied(403);
+      fixture.state.action='whatsapp_contact';
+      fixture.state.hostname=otherHostname;
+      await checkDenied(403);
+      fixture.state.hostname='noisdesentupidora.com.br';
+      await checkDenied(403);
+      fixture.state.hostname=hostname+'.example.com';
+      await checkDenied(403);
+      fixture.state.hostname=hostname;
+      fixture.state.success=false;
+      await checkDenied(403);
+      fixture.state.success=true;
+      await checkDenied(403,{token:body.token,qualification});
+
+      const response=await request(body,origin);
+      assert.equal(response.status,200);
+      assert.equal(response.headers.get('cache-control'),'no-store');
+      const {data}=await decodeResponse(response);
+      const url=new URL(data.whatsappUrl);
+      assert.equal(url.origin,'https://wa.me');
+      assert.equal(url.pathname,'/5511950566792');
+      assert.equal(url.searchParams.get('text'),'Olá! Gostaria de solicitar um orçamento com a Nóis Desentupidora.');
+    } finally {
+      process.env.VERCEL_ENV=savedEnv;
+      process.env.EXPECTED_HOSTNAMES=savedHosts;
+      process.env.ALLOWED_ORIGIN=savedOrigins;
+      Object.assign(fixture.state,savedState);
+    }
+  });
 }
 
 test('HTTP real: padrão sem emojis preserva JSON UTF-8, acentos e URL',async()=>{
