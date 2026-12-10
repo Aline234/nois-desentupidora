@@ -32,6 +32,7 @@
   let sessionId = 0;
   let viewId = 0;
   let modalOpen = false;
+  let interactionId;
   let phase = 'closed';
   let activeRequest = null;
   let previousFocus = null;
@@ -597,7 +598,9 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
-        body: JSON.stringify(directContact ? { token, mode: 'direct' } : { token, qualification })
+        body: JSON.stringify(directContact
+          ? { token, mode: 'direct', interactionId }
+          : { token, qualification, interactionId })
       });
       if (!ownsRequest()) return;
       let data;
@@ -695,6 +698,7 @@
     const modal = $('#qualification-modal') || createQualificationModal();
     sessionId++;
     modalOpen = true;
+    interactionId = window.crypto?.randomUUID?.();
     previousFocus = trigger;
     usedTokens = new Set();
     const session = sessionId;
@@ -815,6 +819,28 @@
     window.noisConsent?.init();
   }
 
+  function initPageviews() {
+    let recorded = false;
+    const recordPageview = () => {
+      if (recorded || document.prerendering || document.visibilityState !== 'visible'
+          || !window.noisConsent?.allowsStatistics()) return;
+      const id = window.crypto?.randomUUID?.();
+      if (!id) return;
+      recorded = true;
+      fetch('/api/pageviews', {
+        method: 'POST',
+        mode: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id }),
+        keepalive: true
+      }).catch(() => {});
+    };
+    document.addEventListener('visibilitychange', recordPageview);
+    document.addEventListener('prerenderingchange', recordPageview);
+    window.addEventListener('nois:consent-change', recordPageview);
+    recordPageview();
+  }
+
   // =========================
   // INICIALIZAÇÃO
   // =========================
@@ -822,6 +848,7 @@
     // Inicializar componentes
     initScrollAnimations();
     initCookieBanner();
+    initPageviews();
 
     // Mapear botões para fontes de tráfego
     const isTermsPage = window.location.pathname.endsWith('/termos.html');

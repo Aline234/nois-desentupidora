@@ -45,7 +45,10 @@ test('connect-src, frames, segurança e rota da API continuam preservados',()=>{
  const security=host=>headersFor(host).filter(h=>h.key!=='Content-Security-Policy');
  assert.deepEqual(security(previewHost),security(productionHosts[0]));
  assert.ok(security(previewHost).some(h=>h.key==='X-Frame-Options' && h.value==='DENY'));
- assert.deepEqual(config.rewrites,[{source:'/api/verify-turnstile',destination:'/api/verify-turnstile.js'}]);
+ assert.deepEqual(config.rewrites,[
+  {source:'/admin/metricas',destination:'/api/metricas'},
+  {source:'/api/verify-turnstile',destination:'/api/verify-turnstile.js'}
+ ]);
  assert.equal(config.redirects,undefined);
  for(const policy of [production,preview]){
   assert.ok(policy['script-src'].includes('https://challenges.cloudflare.com'));

@@ -46,6 +46,7 @@
     current = choice;
     window.gtag('consent', 'update', state(choice === 'accepted'));
     if (choice === 'accepted') loadGTM();
+    window.dispatchEvent(new Event('nois:consent-change'));
   }
   function hide() {
     const banner = document.getElementById('cookie-banner');
@@ -104,7 +105,8 @@
   }
   window.noisConsent = Object.freeze({
     init,
-    canMeasure: () => current === 'accepted' && requested
+    canMeasure: () => current === 'accepted' && requested,
+    allowsStatistics: () => current === 'accepted'
   });
   const saved = stored();
   if (saved) sync(saved);

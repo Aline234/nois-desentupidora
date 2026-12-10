@@ -1,5 +1,95 @@
 # NÓIS Desentupidora — implantação e validação
 
+## Métricas próprias no Preview
+
+O painel em `/admin/metricas` consulta totais desde a ativação, hoje e os últimos 7
+ou 30 dias, incluindo o dia corrente. O calendário usa `America/Sao_Paulo` e o
+histórico diário exibe até 30 dias. A coleta começa após a ativação, sem importar
+dados antigos do Google.
+
+| Indicador | O que é medido |
+| --- | --- |
+| Visualizações de página | Um documento visível com consentimento para estatísticas. Uma atualização pode contar outra visualização. |
+| Solicitações autorizadas | Uma autorização por interação, após a aprovação no Siteverify e as verificações de hostname e action. |
+| Falhas de validação | Uma rejeição ou erro do Siteverify por interação, antes de uma eventual aprovação. Erros anteriores à consulta ao Cloudflare e falhas no widget que não chegam ao servidor ficam fora. |
+| Conversão estimada | Autorizações divididas por visualizações medidas. Sem visualizações, a taxa fica em branco. |
+
+As visualizações representam páginas, não visitantes únicos. Autorizar uma
+solicitação não confirma a abertura do WhatsApp nem o envio de mensagem. O
+denominador exige consentimento e o numerador é operacional, portanto a taxa
+pode ultrapassar 100%. Uma interação pode registrar uma falha e depois uma
+autorização se a pessoa tentar novamente.
+
+### Provisionar o Redis na Vercel
+
+1. No projeto, abra **Storage** e escolha **Upstash Redis** no Marketplace.
+   Aceite os termos do provedor e crie um banco destinado ao Preview, na região
+   próxima às funções. Selecione o plano gratuito e mantenha a atualização
+   automática de plano desabilitada. Conecte somente ao ambiente **Preview**.
+2. Em **Settings → Environment Variables**, configure as variáveis abaixo em
+   Preview. Restrinja `METRICS_ENABLED` e `METRICS_ADMIN_TOKEN` à branch
+   `feat/metricas-privadas` se houver outros previews em uso.
+3. Gere a credencial em um terminal privado com
+   `node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"`.
+   Salve-a em um gerenciador de senhas e em `METRICS_ADMIN_TOKEN` como valor
+   sensível na Vercel. Não envie credenciais ao Git, à URL ou ao log.
+4. Gere um novo deploy da branch em **Preview** para aplicar as variáveis. Abra
+   `https://<url-do-preview>/admin/metricas` e entre com a credencial gerada.
+   Em caso de perda ou compartilhamento indevido, gere outra credencial e faça
+   um novo deploy. Mantenha a proteção de acesso do Preview da Vercel.
+
+| Variável | Finalidade |
+| --- | --- |
+| `METRICS_ENABLED` | Use `true` para habilitar gravação e leitura. Ausente ou `false` desativa a coleta. |
+| `METRICS_ADMIN_TOKEN` | Credencial de 32 bytes aleatórios, codificada em base64url sem padding, com 43 caracteres. |
+| `UPSTASH_REDIS_REST_URL` e `UPSTASH_REDIS_REST_TOKEN` | HTTPS e token REST com leitura e escrita para o Redis. |
+| `KV_REST_API_URL` e `KV_REST_API_TOKEN` | Nomes alternativos para a mesma integração. Use o par fornecido pelo Marketplace. |
+
+O painel envia a credencial no cabeçalho Authorization. A página de acesso
+não contém dados. As respostas de leitura exigem a credencial e usam
+`Cache-Control: private, no-store`. A página mantém a credencial apenas em
+memória até encerrar a sessão ou sair. O Redis recebe somas e hashes de UUIDs
+aleatórios para deduplicação. Esses hashes expiram em 48 horas, os agregados
+diários em 90 dias e o total geral permanece enquanto os dados forem preservados
+no banco. A infraestrutura da Vercel segue com suas políticas de logs separadas.
+
+O plano gratuito é anunciado com 500 mil comandos mensais, 250 MB de dados e
+10 GB de largura de banda. O plano por uso anuncia US$ 0,20 por 100 mil comandos.
+Confirme preços, cotas e regras de consumo antes de ativar. Invocações e tráfego
+da Vercel também seguem as cotas do plano do projeto.
+[Integração Upstash com Vercel](https://upstash.com/docs/redis/howto/vercelintegration)
+· [Preços do Upstash](https://upstash.com/pricing/redis)
+· [Redis na Vercel](https://vercel.com/docs/redis)
+
+### Validar e reverter
+
+- Abra uma página em nova sessão. Sem consentimento ou após recusa, o contador
+  de visualizações deve permanecer igual. Ao aceitar, a página visível deve
+  contar uma vez. Navegue até Termos com a preferência salva e confirme mais
+  uma visualização.
+- Teste o atendimento no hostname de Preview já autorizado para o Turnstile.
+  A URL gerada da branch funciona para o painel e as visualizações. Para usar
+  nela o mesmo fluxo direto, seria preciso usar o alias autorizado apontando
+  para o deploy da branch. O código mantém a lista exata do atendimento.
+- Depois de validar com sucesso, atualize o painel e confirme uma autorização.
+  O registro em segundo plano pode levar alguns segundos para aparecer.
+  O atendimento segue se o armazenamento falhar. Os logs do Preview registram
+  apenas `[metrics]`, o tipo de operação e um código de erro.
+- Confira que uma leitura JSON sem credencial é rejeitada e que o navegador
+  não recebe dados ao abrir a página de acesso. Rode `npm ci`, `npm test` e
+  `node tests/browser.cjs --metrics` para os testes locais. O fixture roda o
+  script Lua da aplicação, com os comandos Redis simulados.
+- O endpoint ignora prefetch, agentes automatizados reconhecíveis e chamadas
+  sem metadados esperados de navegação. O Redis limita a 120 visualizações
+  aceitas por minuto no ambiente. Cabeçalhos podem ser reproduzidos por
+  automação avançada e o limite também pode excluir tráfego legítimo em picos.
+- Para pausar a coleta, defina `METRICS_ENABLED=false` no Preview e faça
+  outro deploy. Para desfazer o código, volte ao deploy de Preview anterior
+  ou reverta o commit dessa funcionalidade na branch. Desconecte o banco do
+  projeto se ele não for mais usado. Remover o banco elimina os dados.
+
+## Histórico de implantação
+
 Atualizado em 12/11/2026. Site estático com função Node na Vercel. Layout, informações comerciais, SEO e as três perguntas foram preservados. Nenhuma configuração externa foi alterada e nenhum deploy foi executado.
 
 ## Correções implementadas

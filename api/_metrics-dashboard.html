@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow, noarchive">
+  <title>Métricas | Nóis Desentupidora</title>
+  <link rel="stylesheet" href="/admin/metricas.css">
+  <script src="/admin/metricas.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <div class="wrap top-inner">
+      <div><span class="brand">Nóis Desentupidora</span><h1>Métricas do site</h1></div>
+      <button id="logout" type="button" class="quiet" hidden>Encerrar acesso</button>
+    </div>
+  </header>
+  <main class="wrap">
+    <section id="login" class="login" aria-labelledby="access-title">
+      <h2 id="access-title">Acesso administrativo</h2>
+      <p>Use a credencial privada do painel para consultar os dados.</p>
+      <form id="access-form" autocomplete="off">
+        <label for="access-token">Credencial de acesso</label>
+        <input id="access-token" type="password" required maxlength="43" spellcheck="false" autocapitalize="off">
+        <button type="submit">Entrar no painel</button>
+      </form>
+    </section>
+    <p id="status" role="status" aria-live="polite"></p>
+    <section id="dashboard" hidden aria-label="Métricas agregadas">
+      <div class="toolbar">
+        <div><h2>Atendimento em números</h2><p id="as-of"></p></div>
+        <div class="controls">
+          <label for="period">Período</label>
+          <select id="period">
+            <option value="today">Hoje</option>
+            <option value="last7" selected>Últimos 7 dias</option>
+            <option value="last30">Últimos 30 dias</option>
+            <option value="total">Desde a ativação</option>
+          </select>
+          <button id="refresh" type="button" class="secondary">Atualizar</button>
+        </div>
+      </div>
+      <dl class="totals">
+        <div><dt>Visualizações de página</dt><dd id="pageviews">—</dd></div>
+        <div class="highlight"><dt>Solicitações autorizadas</dt><dd id="authorized">—</dd></div>
+        <div><dt>Falhas de validação</dt><dd id="failed">—</dd></div>
+        <div><dt>Conversão estimada</dt><dd id="estimatedRate">—</dd></div>
+      </dl>
+      <p class="definition">Visualizações dependem da autorização para estatísticas. Solicitações autorizadas são verificações aprovadas pelo servidor. A taxa divide essas solicitações pelas visualizações medidas. As bases podem diferir, e a taxa pode ultrapassar 100%. Uma autorização não confirma a abertura do aplicativo ou o envio de mensagem.</p>
+      <section class="daily" aria-labelledby="daily-title">
+        <h2 id="daily-title">Histórico diário</h2>
+        <p id="daily-period"></p>
+        <div class="legend" aria-hidden="true"><span class="view-key">Visualizações</span><span class="authorization-key">Autorizações</span></div>
+        <div id="chart" aria-hidden="true"></div>
+        <div class="table-scroll" tabindex="0" role="region" aria-label="Tabela de métricas por dia">
+          <table>
+            <thead><tr><th scope="col">Dia</th><th scope="col">Visualizações</th><th scope="col">Autorizações</th><th scope="col">Falhas</th><th scope="col">Taxa</th></tr></thead>
+            <tbody id="days"></tbody>
+          </table>
+        </div>
+      </section>
+    </section>
+  </main>
+</body>
+</html>

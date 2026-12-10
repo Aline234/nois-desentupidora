@@ -1,4 +1,9 @@
 {
+  "functions": {
+    "api/metricas.js": {
+      "includeFiles": "api/_metrics-dashboard.html"
+    }
+  },
   "headers": [
     {
       "source": "/(.*)",
@@ -68,6 +73,10 @@
     }
   ],
   "rewrites": [
+    {
+      "source": "/admin/metricas",
+      "destination": "/api/metricas"
+    },
     {
       "source": "/api/verify-turnstile",
       "destination": "/api/verify-turnstile.js"
