@@ -37,7 +37,7 @@ const apiCallback = new URL(apiScript.src).searchParams.get('onload');
 window.__notifyTurnstile = () => window[apiCallback]();
 if (!new URL(location.href).searchParams.has('silentLoad')) window.__notifyTurnstile();
 window.__nativeFetch = window.fetch.bind(window);
-window.fetch = (url, options) => window.__useHttpApi
+window.fetch = (url, options) => url === '/api/pageviews' ? window.__nativeFetch(url, options) : window.__useHttpApi
   ? window.__nativeFetch(url, options).then(async response => {
       const bytes = new Uint8Array(await response.clone().arrayBuffer());
       const raw = new TextDecoder('utf-8',{fatal:true}).decode(bytes);
@@ -67,10 +67,15 @@ async function main() {
   const productionDirect = process.argv.includes('--whatsapp-production');
   const directMode = productionDirect || process.argv.includes('--whatsapp-preview');
   const directEnvironment = productionDirect ? 'production' : 'preview';
+  const metricsMode = process.argv.includes('--metrics');
   const httpMode = process.argv.includes('--http') || visualMode || directMode;
-  const consentMode = process.argv.includes('--consent');
+  const consentMode = process.argv.includes('--consent') || metricsMode;
   const gtmPreviewMode = process.argv.includes('--gtm-preview');
-  const nodeApi = httpMode ? await require('./helpers/http-function.cjs').createHttpFunction() : null;
+  const nodeApi = httpMode || metricsMode ? await require('./helpers/http-function.cjs').createHttpFunction() : null;
+  const collectDirectMetrics = directMode && directEnvironment === 'preview';
+  const metricFixture = metricsMode || collectDirectMetrics
+    ? require('./helpers/metrics-redis.cjs').setupMetrics({ encoding: 'hex' }) : null;
+  if (metricsMode) process.env.VERCEL_ENV = 'development';
   const {policyFor,previewHost}=require('./helpers/vercel-policy.cjs');
   const productionHost = 'www.noisdesentupidora.com.br';
   const directHost = productionDirect ? productionHost : previewHost;
@@ -81,9 +86,14 @@ async function main() {
   let resourceMode = 'normal';
   const server = http.createServer((req, res) => {
     const pathname = new URL(req.url, 'http://localhost').pathname;
-    if (pathname === '/api/verify-turnstile' && nodeApi) {
+    if ((pathname === '/api/verify-turnstile' && nodeApi) ||
+        (metricsMode && ['/api/pageviews', '/api/metricas', '/admin/metricas'].includes(pathname))) {
       void nodeApi.handle(req,res);
       return;
+    }
+    if (pathname === '/api/pageviews') {
+      res.statusCode = 204;
+      return res.end();
     }
     if (pathname === '/__turnstile.js') {
       const referrer = req.headers.referer || '';
@@ -250,6 +260,81 @@ async function main() {
     async function verify(token) {
       await evaluate('window.__widgets.at(-1).options.callback(' + JSON.stringify(token) + ')');
     }
+    if (metricsMode) {
+      const { record } = require('../api/_metrics.js');
+      const { randomUUID } = require('node:crypto');
+      const viewWrites = () => metricFixture.calls.filter(call => call[4] === 'pageviews').length;
+      const waitForWrites = async expected => {
+        for (let attempt = 0; attempt < 60 && viewWrites() < expected; attempt++) {
+          await new Promise(resolve => setTimeout(resolve, 25));
+        }
+        assert.equal(viewWrites(), expected, 'Visualizações recebidas pelo endpoint');
+        checks++;
+      };
+      // Identifica o navegador como desktop comum para testar o caminho que aceita pageviews.
+      await call('Emulation.setUserAgentOverride', {userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/145.0.0.0 Safari/537.36'});
+      await navigate();
+      await check('silêncio mantém estatísticas desativadas', '!noisConsent.allowsStatistics()');
+      await click('#cookie-reject');
+      await navigate('/termos.html');
+      await waitForWrites(0);
+      await click('#cookie-preferences');
+      await click('#cookie-accept');
+      await waitForWrites(1);
+      await click('#cookie-accept');
+      await evaluate('document.dispatchEvent(new Event("visibilitychange"));document.dispatchEvent(new Event("prerenderingchange"));');
+      await new Promise(resolve => setTimeout(resolve, 120));
+      await waitForWrites(1);
+      await navigate();
+      await waitForWrites(2);
+      await click('#cookie-preferences');
+      await click('#cookie-reject').catch(error => {
+        if (!/context|navigat/i.test(error.message)) throw error;
+      });
+      await wait('document.readyState==="complete" && window.noisConsent && !noisConsent.allowsStatistics() && !document.querySelector("#nois-gtm-script")');
+      await navigate('/termos.html');
+      await waitForWrites(2);
+
+      // Dados de demonstração exclusivos do fixture para avaliar composição e períodos.
+      for (let day = 0; day < 7; day++) {
+        const date = new Date(Date.now() - day * 86400000);
+        for (let count = 0; count < 9 + (day * 11) % 32; count++) await record('pageviews', randomUUID(), date);
+        for (let count = 0; count < 2 + (day * 7) % 8; count++) await record('authorized', randomUUID(), date);
+      }
+      await record('failed', randomUUID());
+      await call('Emulation.setDeviceMetricsOverride',{width:1280,height:960,deviceScaleFactor:1,mobile:false});
+      await call('Page.navigate',{url:base+'/admin/metricas'});
+      await wait('location.pathname==="/admin/metricas" && document.readyState==="complete"');
+      await check('painel inicial não mostra dados ou GTM','document.querySelector("#dashboard").hidden && !window.dataLayer');
+      await evaluate('document.querySelector("#access-token").value="A".repeat(43)');
+      await click('#access-form button');
+      await wait('document.querySelector("#status").hasAttribute("data-error")');
+      await check('credencial incorreta mantém os dados protegidos','document.querySelector("#dashboard").hidden');
+      await evaluate('document.querySelector("#access-token").focus()');
+      await call('Input.insertText', {text: metricFixture.token});
+      await check('campo de acesso aceita a credencial hexadecimal completa',
+        'document.querySelector("#access-token").value.length===64');
+      await click('#access-form button');
+      await wait('!document.querySelector("#dashboard").hidden');
+      await check('consulta autorizada renderiza tabela e gráfico semanal',
+        'document.querySelector("#days").rows.length===7 && document.querySelector("#chart").children.length===7 && document.querySelector("#failed").textContent==="1" && !__cspViolations.length');
+      const directory = path.join(root,'output','playwright');
+      fs.mkdirSync(directory,{recursive:true});
+      for (const [label, width, height] of [['desktop',1280,960],['mobile',375,812]]) {
+        await call('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:label==='mobile'});
+        await check('painel sem overflow horizontal em '+label,'document.documentElement.scrollWidth<=document.documentElement.clientWidth');
+        const {data} = await call('Page.captureScreenshot',{format:'png'});
+        fs.writeFileSync(path.join(directory,'metricas-'+label+'.png'),Buffer.from(data,'base64'));
+      }
+      await evaluate('const period=document.querySelector("#period");period.value="last30";period.dispatchEvent(new Event("change"))');
+      await check('período de 30 dias inclui linhas sem atividade','document.querySelector("#days").rows.length===30');
+      await click('#logout');
+      await check('encerrar apaga dados e devolve o foco ao campo de acesso',
+        'document.querySelector("#dashboard").hidden && !document.querySelector("#days").rows.length && document.activeElement.id==="access-token"');
+      console.log('Métricas em Chrome: '+checks+' verificações com função Node real e Redis simulado.');
+      await send('Browser.close');
+      return;
+    }
     if (directMode) {
       const intents='dataLayer.filter(item=>item.event==="whatsapp_click")';
       const noOldEvents='!dataLayer.some(item=>["whatsapp_intent","qualification_completed","lead_qualified","whatsapp_redirect"].includes(item.event))';
@@ -320,6 +405,20 @@ async function main() {
         assert.equal(nodeApi.state.verifications,validationCount+1,scenario);
         await check(scenario+': redirecionamento único e sem evento de qualificação',
           'sessionStorage.getItem("observedDirectEvents")==='+JSON.stringify(JSON.stringify(mobile?[]:['whatsapp_click','whatsapp_redirect'])));
+        if (collectDirectMetrics) {
+          const interaction = metricFixture.calls.at(-1);
+          assert.deepEqual(metricFixture.calls.slice(-2).map(write => [write[0], write[4]]),
+            [[interaction[0], 'failed'], [interaction[0], 'authorized']]);
+          const response = await nodeApi.fetch(nodeApi.base + '/api/metricas', {
+            headers: { Authorization: 'Bearer ' + metricFixture.token }
+          });
+          assert.equal(response.status, 200);
+          const { periods } = await response.json();
+          assert.equal(periods.total.authorized, mobile ? 2 : 1);
+          assert.equal(periods.total.failed, periods.total.authorized);
+          console.log('PASS '+scenario+': uma autorização persistida e visível no painel por interação');
+          checks++;
+        }
       }
       console.log('WhatsApp direto em '+directEnvironment+': '+checks+' verificações. Navegação em Chrome com destino interceptado e função Node real.');
       await send('Browser.close'); return;
@@ -749,6 +848,7 @@ async function main() {
     socket?.close();
     chrome.kill();
     await new Promise(resolve => server.close(resolve));
+    if (metricFixture) metricFixture.close();
     if (nodeApi) await nodeApi.close();
     // Remove apenas o perfil temporário criado acima, dentro de os.tmpdir().
     const expected = path.resolve(os.tmpdir()) + path.sep;

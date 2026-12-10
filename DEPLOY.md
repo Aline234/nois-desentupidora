@@ -1,5 +1,173 @@
 # NÓIS Desentupidora — implantação e validação
 
+## Publicação das métricas em Production
+
+O domínio oficial usa WhatsApp direto com Turnstile. O painel fica em
+`https://www.noisdesentupidora.com.br/admin/metricas`. Configure
+`METRICS_ENABLED=true` e a credencial privada `METRICS_ADMIN_TOKEN` no escopo
+**Production** da Vercel. O Redis compartilhado fornece
+`KV_REST_API_URL` e `KV_REST_API_TOKEN` nos dois ambientes. A credencial
+administrativa é definida separadamente em cada ambiente.
+
+Os prefixos `{nois-metrics:production:v1}` e `{nois-metrics:preview:v1}`
+separam totais, dias, limitação de tráfego e deduplicação. O servidor escolhe
+o prefixo pelo `VERCEL_ENV`, que não é definido pela requisição. Nenhuma
+contagem de Preview é importada. Em deployment sem ambiente reconhecido,
+a coleta e a leitura falham com `invalid_environment`. O WhatsApp permanece
+disponível após a aprovação do Turnstile.
+
+Use `main` para publicar. Confira HTTP 200 no domínio oficial e no formulário
+de login de `/admin/metricas`. A API JSON deve devolver 401 sem credencial e
+200 com credencial. Valide uma visualização após consentimento e uma única
+autorização após validação do Turnstile. Faça o teste sem enviar mensagem
+no WhatsApp. O alias de Preview não faz parte do roteamento do domínio oficial.
+
+Para rollback imediato, selecione **Instant Rollback** no deployment anterior
+na Vercel. A referência anterior à primeira publicação das métricas é
+`dpl_6Sya9Pa7mm9N3WGwZ8EdpLCgaLGx`, commit `1aa27d8`. O rollback de
+deployments não apaga os contadores no Redis. Para corrigir permanentemente
+o código após um rollback, reverta o merge na `main`.
+
+## Métricas próprias no Preview
+
+O painel em `/admin/metricas` consulta totais desde a ativação, hoje e os últimos 7
+ou 30 dias, incluindo o dia corrente. O calendário usa `America/Sao_Paulo` e o
+histórico diário exibe até 30 dias. A coleta começa após a ativação, sem importar
+dados antigos do Google.
+
+| Indicador | O que é medido |
+| --- | --- |
+| Visualizações de página | Um documento visível com consentimento para estatísticas. Uma atualização pode contar outra visualização. |
+| Solicitações autorizadas | Uma autorização por interação, após a aprovação no Siteverify e as verificações de hostname e action. |
+| Falhas de validação | Uma rejeição ou erro do Siteverify por interação, antes de uma eventual aprovação. Erros anteriores à consulta ao Cloudflare e falhas no widget que não chegam ao servidor ficam fora. |
+| Conversão estimada | Autorizações divididas por visualizações medidas. Sem visualizações, a taxa fica em branco. |
+
+As visualizações representam páginas, não visitantes únicos. Autorizar uma
+solicitação não confirma a abertura do WhatsApp nem o envio de mensagem. O
+denominador exige consentimento e o numerador é operacional, portanto a taxa
+pode ultrapassar 100%. Uma interação pode registrar uma falha e depois uma
+autorização se a pessoa tentar novamente.
+
+### Provisionar o Redis na Vercel
+
+1. No projeto, abra **Storage** e escolha **Upstash Redis** no Marketplace.
+   Aceite os termos do provedor e crie um banco destinado ao Preview, na região
+   próxima às funções. Selecione o plano gratuito e mantenha a atualização
+   automática de plano desabilitada. Conecte somente ao ambiente **Preview**.
+2. Em **Settings → Environment Variables**, configure as variáveis abaixo em
+   Preview. Restrinja `METRICS_ENABLED` e `METRICS_ADMIN_TOKEN` à branch
+   `feat/metricas-privadas` se houver outros previews em uso.
+3. Gere a credencial em um terminal privado com
+   `node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"`.
+   Salve-a em um gerenciador de senhas e em `METRICS_ADMIN_TOKEN` como valor
+   sensível na Vercel. Não envie credenciais ao Git, à URL ou ao log.
+4. Gere um novo deploy da branch em **Preview** para aplicar as variáveis. Abra
+   `https://<url-do-preview>/admin/metricas` e entre com a credencial gerada.
+   Em caso de perda ou compartilhamento indevido, gere outra credencial e faça
+   um novo deploy. Mantenha a proteção de acesso do Preview da Vercel.
+
+| Variável | Finalidade |
+| --- | --- |
+| `METRICS_ENABLED` | Use o valor literal `true` para habilitar gravação e leitura. Qualquer outro valor desativa a coleta. |
+| `METRICS_ADMIN_TOKEN` | Credencial de 32 bytes aleatórios, em base64url sem padding (43 caracteres) ou hexadecimal (64 caracteres). Use exatamente o mesmo texto no painel, incluindo maiúsculas e minúsculas. |
+| `UPSTASH_REDIS_REST_URL` e `UPSTASH_REDIS_REST_TOKEN` | HTTPS e token REST com leitura e escrita para o Redis. |
+| `KV_REST_API_URL` e `KV_REST_API_TOKEN` | Nomes alternativos para a mesma integração. Use o par fornecido pelo Marketplace. |
+
+O painel envia a credencial no cabeçalho Authorization. A página de acesso
+não contém dados. As respostas de leitura exigem a credencial e usam
+`Cache-Control: private, no-store`. A página mantém a credencial apenas em
+memória até encerrar a sessão ou sair. O Redis recebe somas e hashes de UUIDs
+aleatórios para deduplicação. Esses hashes expiram em 48 horas, os agregados
+diários em 90 dias e o total geral permanece enquanto os dados forem preservados
+no banco. A infraestrutura da Vercel segue com suas políticas de logs separadas.
+
+O plano gratuito é anunciado com 500 mil comandos mensais, 250 MB de dados e
+10 GB de largura de banda. O plano por uso anuncia US$ 0,20 por 100 mil comandos.
+Confirme preços, cotas e regras de consumo antes de ativar. Invocações e tráfego
+da Vercel também seguem as cotas do plano do projeto.
+[Integração Upstash com Vercel](https://upstash.com/docs/redis/howto/vercelintegration)
+· [Preços do Upstash](https://upstash.com/pricing/redis)
+· [Redis na Vercel](https://vercel.com/docs/redis)
+
+### Diagnosticar HTTP 503 no painel
+
+Confirme no deployment de Preview que `METRICS_ENABLED`, `METRICS_ADMIN_TOKEN`
+e um par REST completo estão disponíveis. O Marketplace fornece
+`KV_REST_API_URL` e `KV_REST_API_TOKEN`. A URL deve ser o endpoint HTTPS do
+Upstash e o token deve permitir escrita. `KV_URL`, `REDIS_URL` e
+`KV_REST_API_READ_ONLY_TOKEN` não são usados pelo cliente de métricas.
+
+O painel exibe a mesma mensagem pública para os cenários abaixo. Nos logs
+da função, filtre por `[metrics] read`.
+
+| Código nos logs | Condição |
+| --- | --- |
+| `metrics_disabled` | `METRICS_ENABLED` está ausente ou é diferente do literal `true`. |
+| `admin_token_invalid_configuration` | A credencial administrativa está ausente ou fora dos formatos aceitos. |
+| `invalid_environment` | O deployment está na Vercel sem um valor reconhecido em `VERCEL_ENV`. |
+| `not_configured` / `invalid_endpoint` | Falta URL ou token REST, ou a URL diverge do formato HTTPS do Upstash. |
+| `redis_http` / `redis_response` / `redis_unavailable` | O Upstash retornou erro HTTP ou de comando, uma resposta inválida, ou a consulta falhou por rede, timeout ou JSON ilegível. |
+| `invalid_rows` / `invalid_totals` | A leitura retornou linhas ou contadores incompatíveis com o painel. |
+
+Quando a configuração administrativa é válida, uma credencial ausente ou
+incorreta retorna HTTP 401 sem consultar o banco. O 401 da proteção da própria
+Vercel pode chegar antes da função. Abra o painel autenticado na Vercel e
+informe a credencial no formulário para validar a leitura.
+
+Se houver 503 em `/api/pageviews`, filtre por `[metrics] pageviews`. Vale a
+mesma lista de falhas do Redis, com `invalid_write` para resultado de escrita
+inesperado. Uma falha desse banco não interrompe o atendimento pelo WhatsApp.
+
+### Preview de atendimento direto
+
+Use `https://nois-desentupidora-teste-aline-9883.vercel.app/` para testar o
+atendimento e `/admin/metricas` nesse mesmo domínio para consultar o painel.
+O commit `1aa27d8` já ativa o fluxo direto nesse alias e no domínio oficial.
+A versão automática da branch exibia as perguntas porque tem outro hostname.
+Agora ela redireciona temporariamente apenas a página inicial e a página de
+termos ao alias de teste. Os caminhos de API e do painel permanecem locais.
+
+Depois de um novo deploy da branch `feat/metricas-privadas`, aponte o alias
+de teste para a URL imutável desse deploy de Preview:
+
+```text
+vercel alias set <url-do-deploy-preview> nois-desentupidora-teste-aline-9883.vercel.app --scope aline-9883
+```
+
+Confirme que o destino é o deploy da branch com status `Ready`. Para reverter
+o alias, repita o comando com a URL do Preview anterior. O alias original do
+teste apontava para `nois-desentupidora-9rimkzvou-aline-9883.vercel.app`
+(`dpl_8H6W8FENb3AgkXDjNCGx7raqQEwU`). O domínio oficial não faz parte dessa operação.
+
+### Validar e reverter
+
+- Abra uma página em nova sessão. Sem consentimento ou após recusa, o contador
+  de visualizações deve permanecer igual. Ao aceitar, a página visível deve
+  contar uma vez. Navegue até Termos com a preferência salva e confirme mais
+  uma visualização.
+- No alias de teste, o botão deve abrir a verificação do Turnstile direto,
+  sem perguntas. A API exige um hostname exato e a action `whatsapp_contact`.
+  Rode `node tests/browser.cjs --whatsapp-preview` para testar localmente
+  o contato e a consulta ao contador com Cloudflare e Redis simulados.
+- Depois de validar com sucesso, atualize o painel e confirme uma autorização.
+  O registro em segundo plano pode levar alguns segundos para aparecer.
+  O atendimento segue se o armazenamento falhar. Os logs do Preview registram
+  apenas `[metrics]`, o tipo de operação e um código de erro.
+- Confira que uma leitura JSON sem credencial é rejeitada e que o navegador
+  não recebe dados ao abrir a página de acesso. Rode `npm ci`, `npm test` e
+  `node tests/browser.cjs --metrics` para os testes locais. O fixture roda o
+  script Lua da aplicação, com os comandos Redis simulados.
+- O endpoint ignora prefetch, agentes automatizados reconhecíveis e chamadas
+  sem metadados esperados de navegação. O Redis limita a 120 visualizações
+  aceitas por minuto no ambiente. Cabeçalhos podem ser reproduzidos por
+  automação avançada e o limite também pode excluir tráfego legítimo em picos.
+- Para pausar a coleta, defina `METRICS_ENABLED=false` no Preview e faça
+  outro deploy. Para desfazer o código, volte ao deploy de Preview anterior
+  ou reverta o commit dessa funcionalidade na branch. Desconecte o banco do
+  projeto se ele não for mais usado. Remover o banco elimina os dados.
+
+## Histórico de implantação
+
 Atualizado em 12/11/2026. Site estático com função Node na Vercel. Layout, informações comerciais, SEO e as três perguntas foram preservados. Nenhuma configuração externa foi alterada e nenhum deploy foi executado.
 
 ## Correções implementadas

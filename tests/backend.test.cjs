@@ -12,6 +12,7 @@ function setup({ result = good, httpOK = true, fetchError, jsonError, env = {}, 
   let calls = 0;
   const encodedMessages = [];
   const sandbox = {
+    require: require('node:module').createRequire(path.join(__dirname, '../api/verify-turnstile.js')),
     encodeURIComponent(value) {
       encodedMessages.push(value);
       return encodeURIComponent(value);

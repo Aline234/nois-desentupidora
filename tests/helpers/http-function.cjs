@@ -4,6 +4,8 @@
 const http = require('node:http');
 const { once } = require('node:events');
 const handler = require('../../api/verify-turnstile.js');
+const pageviews = require('../../api/pageviews.js');
+const metricas = require('../../api/metricas.js');
 
 async function createHttpFunction() {
   const originalFetch = global.fetch;
@@ -53,7 +55,13 @@ async function createHttpFunction() {
         this.end(JSON.stringify(body),'utf8');
         return this;
       };
-      await handler(req,res);
+      const pathname = new URL(req.url, 'http://localhost').pathname;
+      const route = {
+        '/api/pageviews': pageviews,
+        '/api/metricas': metricas,
+        '/admin/metricas': metricas
+      }[pathname] || handler;
+      await route(req,res);
     } catch {
       if (!res.headersSent) res.writeHead(500,{'Content-Type':'application/json; charset=utf-8'});
       if (!res.writableEnded) res.end('{"success":false,"error":"Local HTTP fixture failed"}','utf8');

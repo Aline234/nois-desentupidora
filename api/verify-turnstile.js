@@ -5,6 +5,8 @@
 // Body: { token, qualification } ou { token, mode: 'direct' } nos hosts autorizados.
 // Response: { success: boolean, whatsappUrl?: string, error?: string, message?: string }
 
+const { recordTurnstile } = require('./_metrics');
+
 // Limitação local por instância aquecida; não garante controle global na Vercel.
 const rateLimitMap = new Map();
 const RATE_LIMIT_WINDOW = 60 * 1000; // 1 minuto
@@ -127,7 +129,7 @@ module.exports = async function handler(req, res) {
     if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
       return res.status(400).json({ success: false, error: 'Corpo da requisição inválido' });
     }
-    const { token, qualification, mode } = req.body;
+    const { token, qualification, mode, interactionId } = req.body;
     const directContact = mode === 'direct';
     const directHostname = DIRECT_HOST_BY_ENV.get(process.env.VERCEL_ENV);
     if (directContact && (!directHostname || (origin && origin !== `https://${directHostname}`))) {
@@ -177,7 +179,9 @@ module.exports = async function handler(req, res) {
         throw new Error('Cloudflare invalid response');
       }
     } catch (error) {
-      return res.status(controller.signal.aborted ? 504 : 502).json({
+      const status = controller.signal.aborted ? 504 : 502;
+      await recordTurnstile('failed', interactionId);
+      return res.status(status).json({
         success: false,
         error: 'Serviço de verificação temporariamente indisponível. Tente novamente.'
       });
@@ -196,6 +200,7 @@ module.exports = async function handler(req, res) {
     const expectedAction = directContact ? 'whatsapp_contact' : 'qualification';
     if (turnstileData.success !== true || !validHostname || turnstileData.action !== expectedAction
         || (directContact && hostname.toLowerCase() !== directHostname)) {
+      await recordTurnstile('failed', interactionId);
       return res.status(403).json({
         success: false,
         error: 'Falha na verificação de segurança. Realize uma nova verificação.'
@@ -228,6 +233,7 @@ module.exports = async function handler(req, res) {
       });
     }
 
+    await recordTurnstile('authorized', interactionId);
     return res.status(200).json({
       success: true,
       whatsappUrl,
