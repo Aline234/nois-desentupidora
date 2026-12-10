@@ -72,7 +72,9 @@ async function main() {
   const consentMode = process.argv.includes('--consent') || metricsMode;
   const gtmPreviewMode = process.argv.includes('--gtm-preview');
   const nodeApi = httpMode || metricsMode ? await require('./helpers/http-function.cjs').createHttpFunction() : null;
-  const metricFixture = metricsMode ? require('./helpers/metrics-redis.cjs').setupMetrics({ encoding: 'hex' }) : null;
+  const collectDirectMetrics = directMode && directEnvironment === 'preview';
+  const metricFixture = metricsMode || collectDirectMetrics
+    ? require('./helpers/metrics-redis.cjs').setupMetrics({ encoding: 'hex' }) : null;
   if (metricsMode) process.env.VERCEL_ENV = 'development';
   const {policyFor,previewHost}=require('./helpers/vercel-policy.cjs');
   const productionHost = 'www.noisdesentupidora.com.br';
@@ -403,6 +405,20 @@ async function main() {
         assert.equal(nodeApi.state.verifications,validationCount+1,scenario);
         await check(scenario+': redirecionamento único e sem evento de qualificação',
           'sessionStorage.getItem("observedDirectEvents")==='+JSON.stringify(JSON.stringify(mobile?[]:['whatsapp_click','whatsapp_redirect'])));
+        if (collectDirectMetrics) {
+          const interaction = metricFixture.calls.at(-1);
+          assert.deepEqual(metricFixture.calls.slice(-2).map(write => [write[0], write[4]]),
+            [[interaction[0], 'failed'], [interaction[0], 'authorized']]);
+          const response = await nodeApi.fetch(nodeApi.base + '/api/metricas', {
+            headers: { Authorization: 'Bearer ' + metricFixture.token }
+          });
+          assert.equal(response.status, 200);
+          const { periods } = await response.json();
+          assert.equal(periods.total.authorized, mobile ? 2 : 1);
+          assert.equal(periods.total.failed, periods.total.authorized);
+          console.log('PASS '+scenario+': uma autorização persistida e visível no painel por interação');
+          checks++;
+        }
       }
       console.log('WhatsApp direto em '+directEnvironment+': '+checks+' verificações. Navegação em Chrome com destino interceptado e função Node real.');
       await send('Browser.close'); return;

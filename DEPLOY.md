@@ -89,16 +89,37 @@ Se houver 503 em `/api/pageviews`, filtre por `[metrics] pageviews`. Vale a
 mesma lista de falhas do Redis, com `invalid_write` para resultado de escrita
 inesperado. Uma falha desse banco não interrompe o atendimento pelo WhatsApp.
 
+### Preview de atendimento direto
+
+Use `https://nois-desentupidora-teste-aline-9883.vercel.app/` para testar o
+atendimento e `/admin/metricas` nesse mesmo domínio para consultar o painel.
+O commit `1aa27d8` já ativa o fluxo direto nesse alias e no domínio oficial.
+A versão automática da branch exibia as perguntas porque tem outro hostname.
+Agora ela redireciona temporariamente apenas a página inicial e a página de
+termos ao alias de teste. Os caminhos de API e do painel permanecem locais.
+
+Depois de um novo deploy da branch `feat/metricas-privadas`, aponte o alias
+de teste para a URL imutável desse deploy de Preview:
+
+```text
+vercel alias set <url-do-deploy-preview> nois-desentupidora-teste-aline-9883.vercel.app --scope aline-9883
+```
+
+Confirme que o destino é o deploy da branch com status `Ready`. Para reverter
+o alias, repita o comando com a URL do Preview anterior. O alias original do
+teste apontava para `nois-desentupidora-9rimkzvou-aline-9883.vercel.app`
+(`dpl_8H6W8FENb3AgkXDjNCGx7raqQEwU`). O domínio oficial não faz parte dessa operação.
+
 ### Validar e reverter
 
 - Abra uma página em nova sessão. Sem consentimento ou após recusa, o contador
   de visualizações deve permanecer igual. Ao aceitar, a página visível deve
   contar uma vez. Navegue até Termos com a preferência salva e confirme mais
   uma visualização.
-- Teste o atendimento no hostname de Preview já autorizado para o Turnstile.
-  A URL gerada da branch funciona para o painel e as visualizações. Para usar
-  nela o mesmo fluxo direto, seria preciso usar o alias autorizado apontando
-  para o deploy da branch. O código mantém a lista exata do atendimento.
+- No alias de teste, o botão deve abrir a verificação do Turnstile direto,
+  sem perguntas. A API exige um hostname exato e a action `whatsapp_contact`.
+  Rode `node tests/browser.cjs --whatsapp-preview` para testar localmente
+  o contato e a consulta ao contador com Cloudflare e Redis simulados.
 - Depois de validar com sucesso, atualize o painel e confirme uma autorização.
   O registro em segundo plano pode levar alguns segundos para aparecer.
   O atendimento segue se o armazenamento falhar. Os logs do Preview registram

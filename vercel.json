@@ -72,6 +72,30 @@
       ]
     }
   ],
+  "redirects": [
+    {
+      "source": "/",
+      "has": [
+        {
+          "type": "host",
+          "value": { "eq": "nois-desentupidora-git-feat-metricas-privadas-aline-9883.vercel.app" }
+        }
+      ],
+      "destination": "https://nois-desentupidora-teste-aline-9883.vercel.app/",
+      "permanent": false
+    },
+    {
+      "source": "/:page(index\\.html|termos\\.html)",
+      "has": [
+        {
+          "type": "host",
+          "value": { "eq": "nois-desentupidora-git-feat-metricas-privadas-aline-9883.vercel.app" }
+        }
+      ],
+      "destination": "https://nois-desentupidora-teste-aline-9883.vercel.app/:page",
+      "permanent": false
+    }
+  ],
   "rewrites": [
     {
       "source": "/admin/metricas",

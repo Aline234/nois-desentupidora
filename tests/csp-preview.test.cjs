@@ -49,7 +49,6 @@ test('connect-src, frames, segurança e rota da API continuam preservados',()=>{
   {source:'/admin/metricas',destination:'/api/metricas'},
   {source:'/api/verify-turnstile',destination:'/api/verify-turnstile.js'}
  ]);
- assert.equal(config.redirects,undefined);
  for(const policy of [production,preview]){
   assert.ok(policy['script-src'].includes('https://challenges.cloudflare.com'));
   assert.ok(policy['script-src'].includes('https://googleads.g.doubleclick.net'));

@@ -59,9 +59,14 @@ test('sitemap e robots indicam somente URLs canônicas',()=>{
  assert.ok(robots.includes('Sitemap: '+base+'/sitemap.xml'));
  assert.ok(!robots.includes('Disallow: /'));
 });
-test('transição preserva rotas relativas, GTM e ausência de redirects',()=>{
+test('transição preserva rotas relativas, GTM e limita redirects às páginas públicas da branch de métricas',()=>{
  const config=JSON.parse(read('vercel.json'));
- assert.equal(config.redirects,undefined);
+ const has=[{type:'host',value:{eq:'nois-desentupidora-git-feat-metricas-privadas-aline-9883.vercel.app'}}];
+ const preview='https://nois-desentupidora-teste-aline-9883.vercel.app';
+ assert.deepEqual(config.redirects,[
+  {source:'/',has,destination:preview+'/',permanent:false},
+  {source:'/:page(index\\.html|termos\\.html)',has,destination:preview+'/:page',permanent:false}
+ ]);
  assert.ok(config.rewrites.some(x=>x.source==='/api/verify-turnstile'));
  assert.ok(read('script.js').includes("apiEndpoint: '/api/verify-turnstile'"));
  assert.ok(read('consent.js').includes('GTM-55MN7ZRV'));

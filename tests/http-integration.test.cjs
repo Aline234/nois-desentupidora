@@ -47,6 +47,17 @@ for(const [environment,hostname,otherHostname] of [
       process.env.EXPECTED_HOSTNAMES+=','+otherHostname;
       await checkDenied(403,body,'https://'+otherHostname);
       assert.equal(fixture.state.verifications,savedState.verifications);
+      if(environment==='preview'){
+        const branchHost='nois-desentupidora-git-feat-metricas-privadas-aline-9883.vercel.app';
+        process.env.ALLOWED_ORIGIN+=',https://'+branchHost;
+        process.env.EXPECTED_HOSTNAMES+=','+branchHost;
+        await checkDenied(403,body,'https://'+branchHost);
+        assert.equal(fixture.state.verifications,savedState.verifications);
+        fixture.state.hostname=branchHost;
+        await checkDenied(403);
+        assert.equal(fixture.state.verifications,savedState.verifications+1);
+        fixture.state.hostname=hostname;
+      }
       await checkDenied(400,{mode:'direct'});
       fixture.state.action='qualification';
       await checkDenied(403);
