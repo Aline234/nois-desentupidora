@@ -1,5 +1,33 @@
 # NÓIS Desentupidora — implantação e validação
 
+## Publicação das métricas em Production
+
+O domínio oficial usa WhatsApp direto com Turnstile. O painel fica em
+`https://www.noisdesentupidora.com.br/admin/metricas`. Configure
+`METRICS_ENABLED=true` e a credencial privada `METRICS_ADMIN_TOKEN` no escopo
+**Production** da Vercel. O Redis compartilhado fornece
+`KV_REST_API_URL` e `KV_REST_API_TOKEN` nos dois ambientes. A credencial
+administrativa é definida separadamente em cada ambiente.
+
+Os prefixos `{nois-metrics:production:v1}` e `{nois-metrics:preview:v1}`
+separam totais, dias, limitação de tráfego e deduplicação. O servidor escolhe
+o prefixo pelo `VERCEL_ENV`, que não é definido pela requisição. Nenhuma
+contagem de Preview é importada. Em deployment sem ambiente reconhecido,
+a coleta e a leitura falham com `invalid_environment`. O WhatsApp permanece
+disponível após a aprovação do Turnstile.
+
+Use `main` para publicar. Confira HTTP 200 no domínio oficial e no formulário
+de login de `/admin/metricas`. A API JSON deve devolver 401 sem credencial e
+200 com credencial. Valide uma visualização após consentimento e uma única
+autorização após validação do Turnstile. Faça o teste sem enviar mensagem
+no WhatsApp. O alias de Preview não faz parte do roteamento do domínio oficial.
+
+Para rollback imediato, selecione **Instant Rollback** no deployment anterior
+na Vercel. A referência anterior à primeira publicação das métricas é
+`dpl_6Sya9Pa7mm9N3WGwZ8EdpLCgaLGx`, commit `1aa27d8`. O rollback de
+deployments não apaga os contadores no Redis. Para corrigir permanentemente
+o código após um rollback, reverta o merge na `main`.
+
 ## Métricas próprias no Preview
 
 O painel em `/admin/metricas` consulta totais desde a ativação, hoje e os últimos 7
@@ -76,6 +104,7 @@ da função, filtre por `[metrics] read`.
 | --- | --- |
 | `metrics_disabled` | `METRICS_ENABLED` está ausente ou é diferente do literal `true`. |
 | `admin_token_invalid_configuration` | A credencial administrativa está ausente ou fora dos formatos aceitos. |
+| `invalid_environment` | O deployment está na Vercel sem um valor reconhecido em `VERCEL_ENV`. |
 | `not_configured` / `invalid_endpoint` | Falta URL ou token REST, ou a URL diverge do formato HTTPS do Upstash. |
 | `redis_http` / `redis_response` / `redis_unavailable` | O Upstash retornou erro HTTP ou de comando, uma resposta inválida, ou a consulta falhou por rede, timeout ou JSON ilegível. |
 | `invalid_rows` / `invalid_totals` | A leitura retornou linhas ou contadores incompatíveis com o painel. |

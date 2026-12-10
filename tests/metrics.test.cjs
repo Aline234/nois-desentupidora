@@ -100,6 +100,47 @@ test('Preview aceita somente URLs declaradas e separa seus totais de Production'
   }
 });
 
+test('Redis compartilhado separa totais, dias, limitação de tráfego e deduplicação por ambiente', async () => {
+  const timestamp = new Date('2026-12-10T14:00:05Z');
+  const viewId = randomUUID();
+  const interactionId = randomUUID();
+  const zero = { pageviews: 0, authorized: 0, failed: 0, estimatedRate: null };
+  process.env.VERCEL_ENV = 'preview';
+  assert.equal(await record('pageviews', viewId, timestamp), 1);
+  assert.equal(await record('authorized', interactionId, timestamp), 1);
+  assert.equal(await record('failed', randomUUID(), timestamp), 1);
+  assert.deepEqual((await readMetrics(timestamp)).periods.today,
+    { pageviews: 1, authorized: 1, failed: 1, estimatedRate: 1 });
+
+  process.env.VERCEL_ENV = 'production';
+  const clean = await readMetrics(timestamp);
+  assert.deepEqual(clean.periods.total, zero);
+  assert.deepEqual(clean.daily[0], { date: '2026-12-10', ...zero });
+  for (const [field, id] of [['pageviews', viewId], ['authorized', interactionId]]) {
+    assert.equal(await record(field, id, timestamp), 1);
+    assert.equal(await record(field, id, timestamp), 0);
+  }
+  assert.equal((await readMetrics(timestamp)).periods.today.failed, 0);
+  const keys = [...redis.entries.keys()];
+  for (const category of ['total', 'day:', 'view:', 'interaction:', 'traffic:']) {
+    for (const env of ['production', 'preview']) {
+      assert.ok(keys.some(key => key.startsWith(`{nois-metrics:${env}:v1}:${category}`)));
+    }
+  }
+  assert.equal(keys.length, 11);
+});
+
+test('ambiente Vercel indefinido não seleciona outro namespace', async () => {
+  process.env.VERCEL = '1';
+  for (const env of [undefined, 'unknown']) {
+    if (env === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = env;
+    await assert.rejects(record('pageviews', randomUUID()), { message: 'invalid_environment' });
+    await assert.rejects(readMetrics(), { message: 'invalid_environment' });
+  }
+  assert.equal(redis.calls.length, 0);
+});
+
 test('limite global de visualizações não cobra duplicatas nem limita autorizações', async () => {
   const now = new Date('2026-12-10T14:00:05Z');
   const id = randomUUID();

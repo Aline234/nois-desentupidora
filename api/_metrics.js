@@ -47,8 +47,10 @@ const isId = value => typeof value === 'string' && ID.test(value);
 const digest = value => createHash('sha256').update(value).digest();
 const prefix = () => {
   const env = process.env.VERCEL_ENV;
-  const scope = env === 'production' || env === 'preview' ? env : 'development';
-  return `{nois-metrics:${scope}:v1}`;
+  if (env === 'production' || env === 'preview') return `{nois-metrics:${env}:v1}`;
+  // Um deployment hospedado sem ambiente reconhecido não deve gravar no namespace local.
+  if (process.env.VERCEL === '1') throw new MetricsError('invalid_environment');
+  return '{nois-metrics:development:v1}';
 };
 
 function dayInSaoPaulo(now) {
