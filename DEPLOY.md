@@ -40,8 +40,8 @@ autorização se a pessoa tentar novamente.
 
 | Variável | Finalidade |
 | --- | --- |
-| `METRICS_ENABLED` | Use `true` para habilitar gravação e leitura. Ausente ou `false` desativa a coleta. |
-| `METRICS_ADMIN_TOKEN` | Credencial de 32 bytes aleatórios, codificada em base64url sem padding, com 43 caracteres. |
+| `METRICS_ENABLED` | Use o valor literal `true` para habilitar gravação e leitura. Qualquer outro valor desativa a coleta. |
+| `METRICS_ADMIN_TOKEN` | Credencial de 32 bytes aleatórios, em base64url sem padding (43 caracteres) ou hexadecimal (64 caracteres). Use exatamente o mesmo texto no painel, incluindo maiúsculas e minúsculas. |
 | `UPSTASH_REDIS_REST_URL` e `UPSTASH_REDIS_REST_TOKEN` | HTTPS e token REST com leitura e escrita para o Redis. |
 | `KV_REST_API_URL` e `KV_REST_API_TOKEN` | Nomes alternativos para a mesma integração. Use o par fornecido pelo Marketplace. |
 
@@ -60,6 +60,34 @@ da Vercel também seguem as cotas do plano do projeto.
 [Integração Upstash com Vercel](https://upstash.com/docs/redis/howto/vercelintegration)
 · [Preços do Upstash](https://upstash.com/pricing/redis)
 · [Redis na Vercel](https://vercel.com/docs/redis)
+
+### Diagnosticar HTTP 503 no painel
+
+Confirme no deployment de Preview que `METRICS_ENABLED`, `METRICS_ADMIN_TOKEN`
+e um par REST completo estão disponíveis. O Marketplace fornece
+`KV_REST_API_URL` e `KV_REST_API_TOKEN`. A URL deve ser o endpoint HTTPS do
+Upstash e o token deve permitir escrita. `KV_URL`, `REDIS_URL` e
+`KV_REST_API_READ_ONLY_TOKEN` não são usados pelo cliente de métricas.
+
+O painel exibe a mesma mensagem pública para os cenários abaixo. Nos logs
+da função, filtre por `[metrics] read`.
+
+| Código nos logs | Condição |
+| --- | --- |
+| `metrics_disabled` | `METRICS_ENABLED` está ausente ou é diferente do literal `true`. |
+| `admin_token_invalid_configuration` | A credencial administrativa está ausente ou fora dos formatos aceitos. |
+| `not_configured` / `invalid_endpoint` | Falta URL ou token REST, ou a URL diverge do formato HTTPS do Upstash. |
+| `redis_http` / `redis_response` / `redis_unavailable` | O Upstash retornou erro HTTP ou de comando, uma resposta inválida, ou a consulta falhou por rede, timeout ou JSON ilegível. |
+| `invalid_rows` / `invalid_totals` | A leitura retornou linhas ou contadores incompatíveis com o painel. |
+
+Quando a configuração administrativa é válida, uma credencial ausente ou
+incorreta retorna HTTP 401 sem consultar o banco. O 401 da proteção da própria
+Vercel pode chegar antes da função. Abra o painel autenticado na Vercel e
+informe a credencial no formulário para validar a leitura.
+
+Se houver 503 em `/api/pageviews`, filtre por `[metrics] pageviews`. Vale a
+mesma lista de falhas do Redis, com `invalid_write` para resultado de escrita
+inesperado. Uma falha desse banco não interrompe o atendimento pelo WhatsApp.
 
 ### Validar e reverter
 

@@ -72,7 +72,7 @@ async function main() {
   const consentMode = process.argv.includes('--consent') || metricsMode;
   const gtmPreviewMode = process.argv.includes('--gtm-preview');
   const nodeApi = httpMode || metricsMode ? await require('./helpers/http-function.cjs').createHttpFunction() : null;
-  const metricFixture = metricsMode ? require('./helpers/metrics-redis.cjs').setupMetrics() : null;
+  const metricFixture = metricsMode ? require('./helpers/metrics-redis.cjs').setupMetrics({ encoding: 'hex' }) : null;
   if (metricsMode) process.env.VERCEL_ENV = 'development';
   const {policyFor,previewHost}=require('./helpers/vercel-policy.cjs');
   const productionHost = 'www.noisdesentupidora.com.br';
@@ -308,7 +308,10 @@ async function main() {
       await click('#access-form button');
       await wait('document.querySelector("#status").hasAttribute("data-error")');
       await check('credencial incorreta mantém os dados protegidos','document.querySelector("#dashboard").hidden');
-      await evaluate('document.querySelector("#access-token").value='+JSON.stringify(metricFixture.token));
+      await evaluate('document.querySelector("#access-token").focus()');
+      await call('Input.insertText', {text: metricFixture.token});
+      await check('campo de acesso aceita a credencial hexadecimal completa',
+        'document.querySelector("#access-token").value.length===64');
       await click('#access-form button');
       await wait('!document.querySelector("#dashboard").hidden');
       await check('consulta autorizada renderiza tabela e gráfico semanal',

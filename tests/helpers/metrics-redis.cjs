@@ -98,12 +98,12 @@ function createMetricsRedis() {
   return { fetch, calls, entries, expiry, fail(value) { unavailable = value; } };
 }
 
-function setupMetrics() {
+function setupMetrics({ encoding = 'base64url' } = {}) {
   const originalFetch = global.fetch;
   const fixture = createMetricsRedis();
   const env = {
     METRICS_ENABLED: 'true',
-    METRICS_ADMIN_TOKEN: require('node:crypto').randomBytes(32).toString('base64url'),
+    METRICS_ADMIN_TOKEN: require('node:crypto').randomBytes(32).toString(encoding),
     UPSTASH_REDIS_REST_URL: 'https://metrics-test.upstash.io',
     UPSTASH_REDIS_REST_TOKEN: 'local-redis-test-only',
     VERCEL: '0'

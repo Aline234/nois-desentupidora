@@ -1,7 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { randomUUID } = require('node:crypto');
+const { randomBytes, randomUUID } = require('node:crypto');
 const { request } = require('node:http');
 const { beforeEach, afterEach, test } = require('node:test');
 const { createHttpFunction } = require('./helpers/http-function.cjs');
@@ -220,4 +220,70 @@ test('as duas rotas administrativas protegem dados e jamais os armazenam em cach
   assert.equal((await view(randomUUID())).status, 204);
   assert.equal((await verify(randomUUID())).status, 200);
   assert.equal(redis.calls.length, 1);
+});
+
+test('credencial hexadecimal do Preview autentica usando o par REST do Marketplace', async () => {
+  const token = randomBytes(32).toString('hex');
+  assert.equal(token.length, 64);
+  process.env.METRICS_ADMIN_TOKEN = token;
+  const marketplace = {
+    KV_REST_API_URL: process.env.UPSTASH_REDIS_REST_URL,
+    KV_REST_API_TOKEN: process.env.UPSTASH_REDIS_REST_TOKEN
+  };
+  const previous = Object.fromEntries(Object.keys(marketplace).map(name => [name, process.env[name]]));
+  Object.assign(process.env, marketplace);
+  delete process.env.UPSTASH_REDIS_REST_URL;
+  delete process.env.UPSTASH_REDIS_REST_TOKEN;
+  try {
+    assert.equal((await admin(undefined)).status, 401);
+    assert.equal((await admin(token.slice(0, 43))).status, 401);
+    assert.equal((await admin('g'.repeat(64))).status, 401);
+    assert.equal((await admin(randomBytes(32).toString('hex'))).status, 401);
+    assert.equal(redis.calls.length, 0);
+    const response = await admin(token);
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('cache-control'), /no-store/);
+    const body = await response.text();
+    assert.equal(JSON.parse(body).daily.length, 30);
+    assert.ok(!body.includes(token));
+    assert.equal(redis.calls.length, 1);
+  } finally {
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});
+
+test('503 de configuração e de Redis têm a mesma resposta pública e diagnóstico redigido', async () => {
+  const warnings = [];
+  const warn = console.warn;
+  console.warn = (...parts) => warnings.push(parts);
+  try {
+    for (const flag of [undefined, 'false', '"true"', 'TRUE']) {
+      if (flag === undefined) delete process.env.METRICS_ENABLED;
+      else process.env.METRICS_ENABLED = flag;
+      const response = await admin(redis.token);
+      assert.equal(response.status, 503);
+      assert.deepEqual(await response.json(), { error: 'Os dados estão temporariamente indisponíveis.' });
+    }
+    process.env.METRICS_ENABLED = 'true';
+    process.env.METRICS_ADMIN_TOKEN = 'invalid-environment-value';
+    const invalidConfig = await admin(redis.token);
+    assert.equal(invalidConfig.status, 503);
+    assert.deepEqual(await invalidConfig.json(), { error: 'Os dados estão temporariamente indisponíveis.' });
+    assert.equal(redis.calls.length, 0);
+    process.env.METRICS_ADMIN_TOKEN = redis.token;
+    redis.fail(true);
+    const unavailable = await admin(redis.token);
+    assert.equal(unavailable.status, 503);
+    assert.deepEqual(await unavailable.json(), { error: 'Os dados estão temporariamente indisponíveis.' });
+    assert.deepEqual(warnings, [
+      ...Array.from({ length: 4 }, () => ['[metrics]', 'read', 'metrics_disabled']),
+      ['[metrics]', 'read', 'admin_token_invalid_configuration'],
+      ['[metrics]', 'read', 'redis_http']
+    ]);
+  } finally {
+    console.warn = warn;
+  }
 });

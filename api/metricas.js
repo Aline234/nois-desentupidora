@@ -2,6 +2,7 @@
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { enabled, authorized, adminConfigured, readMetrics, logFailure } = require('./_metrics');
+const unavailable = { error: 'Os dados estão temporariamente indisponíveis.' };
 
 module.exports = async function metricas(req, res) {
   res.setHeader('Cache-Control', 'private, no-store, max-age=0');
@@ -22,8 +23,10 @@ module.exports = async function metricas(req, res) {
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     return res.status(200).end(readFileSync(join(__dirname, '_metrics-dashboard.html'), 'utf8'));
   }
-  if (!enabled() || !adminConfigured()) {
-    return res.status(503).json({ error: 'O painel de métricas ainda não está configurado.' });
+  const metricsEnabled = enabled();
+  if (!metricsEnabled || !adminConfigured()) {
+    console.warn('[metrics]', 'read', metricsEnabled ? 'admin_token_invalid_configuration' : 'metrics_disabled');
+    return res.status(503).json(unavailable);
   }
   if (!authorized(req.headers.authorization)) {
     res.setHeader('WWW-Authenticate', 'Bearer realm="metricas"');
@@ -33,6 +36,6 @@ module.exports = async function metricas(req, res) {
     return res.status(200).json(await readMetrics());
   } catch (error) {
     logFailure('read', error);
-    return res.status(503).json({ error: 'Os dados estão temporariamente indisponíveis.' });
+    return res.status(503).json(unavailable);
   }
 };

@@ -10,6 +10,8 @@ const DAILY_TTL = 90 * DAY;
 const PAGEVIEWS_PER_MINUTE = 120;
 const FIELDS = ['pageviews', 'authorized', 'failed'];
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+// Duas representações dos mesmos 32 bytes aleatórios, com comparação textual exata.
+const ADMIN_TOKEN = /^(?:[A-Za-z0-9_-]{43}|[A-Fa-f0-9]{64})$/;
 const localDate = new Intl.DateTimeFormat('en-CA', {
   timeZone: TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit'
 });
@@ -146,13 +148,13 @@ async function readMetrics(now = new Date()) {
 }
 
 function adminConfigured() {
-  // 32 bytes aleatórios, representados em base64url sem padding.
-  return /^[A-Za-z0-9_-]{43}$/.test(process.env.METRICS_ADMIN_TOKEN || '');
+  return ADMIN_TOKEN.test(process.env.METRICS_ADMIN_TOKEN || '');
 }
 
 function authorized(header) {
-  if (!adminConfigured() || typeof header !== 'string' || !/^Bearer [A-Za-z0-9_-]{43}$/.test(header)) return false;
-  return timingSafeEqual(digest(header.slice(7)), digest(process.env.METRICS_ADMIN_TOKEN));
+  if (!adminConfigured() || typeof header !== 'string' || !header.startsWith('Bearer ')) return false;
+  const token = header.slice(7);
+  return ADMIN_TOKEN.test(token) && timingSafeEqual(digest(token), digest(process.env.METRICS_ADMIN_TOKEN));
 }
 
 module.exports = { enabled, isId, record, recordTurnstile, logFailure, readMetrics, adminConfigured, authorized };
