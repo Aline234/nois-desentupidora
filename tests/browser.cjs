@@ -67,14 +67,15 @@ async function main() {
   const productionDirect = process.argv.includes('--whatsapp-production');
   const directMode = productionDirect || process.argv.includes('--whatsapp-preview');
   const directEnvironment = productionDirect ? 'production' : 'preview';
-  const metricsMode = process.argv.includes('--metrics');
+  const generalMode = process.argv.includes('--metrics-general');
+  const metricsMode = generalMode || process.argv.includes('--metrics');
   const httpMode = process.argv.includes('--http') || visualMode || directMode;
   const consentMode = process.argv.includes('--consent') || metricsMode;
   const gtmPreviewMode = process.argv.includes('--gtm-preview');
   const nodeApi = httpMode || metricsMode ? await require('./helpers/http-function.cjs').createHttpFunction() : null;
   const collectDirectMetrics = directMode && directEnvironment === 'preview';
   const metricFixture = metricsMode || collectDirectMetrics
-    ? require('./helpers/metrics-redis.cjs').setupMetrics({ encoding: 'hex' }) : null;
+    ? require('./helpers/metrics-redis.cjs').setupMetrics({ encoding: 'hex', general: generalMode }) : null;
   if (metricsMode) process.env.VERCEL_ENV = 'development';
   const {policyFor,previewHost}=require('./helpers/vercel-policy.cjs');
   const productionHost = 'www.noisdesentupidora.com.br';
@@ -83,11 +84,13 @@ async function main() {
   const externalRequests=new Set();
   let whatsappNavigations=0;
   const scriptCounts = new Map();
+  const metricRequests = [];
   let resourceMode = 'normal';
   const server = http.createServer((req, res) => {
     const pathname = new URL(req.url, 'http://localhost').pathname;
     if ((pathname === '/api/verify-turnstile' && nodeApi) ||
         (metricsMode && ['/api/pageviews', '/api/metricas', '/admin/metricas'].includes(pathname))) {
+      if (pathname === '/api/pageviews') metricRequests.push({ referrer: req.headers.referer, cookie: req.headers.cookie });
       void nodeApi.handle(req,res);
       return;
     }
@@ -121,6 +124,7 @@ async function main() {
       }
       if (ext === '.js' && path.basename(file) === 'script.js') {
         body = body.toString('utf8').replace('https://challenges.cloudflare.com/turnstile/v0/api.js?', '/__turnstile.js?');
+        if (generalMode) body = body.replace('generalPageviews: false', 'generalPageviews: true');
       }
       if (ext === '.js' && path.basename(file) === 'consent.js') {
         body = body.toString('utf8').replace('https://www.googletagmanager.com/gtm.js?id=', '/__gtm.js?id=');
@@ -263,20 +267,38 @@ async function main() {
     if (metricsMode) {
       const { record } = require('../api/_metrics.js');
       const { randomUUID } = require('node:crypto');
-      const viewWrites = () => metricFixture.calls.filter(call => call[4] === 'pageviews').length;
-      const waitForWrites = async expected => {
-        for (let attempt = 0; attempt < 60 && viewWrites() < expected; attempt++) {
+      const viewWrites = field => metricFixture.calls.filter(call => call[4] === field).length;
+      const waitForWrites = async (expected, field = 'pageviews') => {
+        for (let attempt = 0; attempt < 60 && viewWrites(field) < expected; attempt++) {
           await new Promise(resolve => setTimeout(resolve, 25));
         }
-        assert.equal(viewWrites(), expected, 'Visualizações recebidas pelo endpoint');
+        assert.equal(viewWrites(field), expected, field + ' recebido pelo endpoint');
         checks++;
       };
       // Identifica o navegador como desktop comum para testar o caminho que aceita pageviews.
       await call('Emulation.setUserAgentOverride', {userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/145.0.0.0 Safari/537.36'});
-      await navigate();
+      if (generalMode) {
+        await call('Page.addScriptToEvaluateOnNewDocument', {source:
+          'if (new URL(location.href).searchParams.has("holdView")) Object.defineProperty(document,"prerendering",{value:true,configurable:true});'});
+        await navigate('/index.html?holdView=1');
+        assert.equal(metricRequests.length,0);
+        await evaluate('delete document.prerendering; document.dispatchEvent(new Event("prerenderingchange"));');
+        await waitForWrites(1,'generalPageviews');
+        assert.deepEqual(metricRequests[0], {referrer:undefined,cookie:undefined});
+        await check('medição geral não grava dados no navegador nem carrega tags antes da escolha',
+          'localStorage.length===0 && sessionStorage.length===0 && !document.cookie && !document.querySelector("#nois-gtm-script")');
+      } else {
+        await navigate();
+        assert.equal(metricRequests.length,0);
+      }
       await check('silêncio mantém estatísticas desativadas', '!noisConsent.allowsStatistics()');
       await click('#cookie-reject');
       await navigate('/termos.html');
+      if (generalMode) {
+        await waitForWrites(2,'generalPageviews');
+        await check('recusa permanece registrada sem identificação adicional ou GTM',
+          'Object.keys(localStorage).length===1 && sessionStorage.length===0 && !document.cookie && !document.querySelector("#nois-gtm-script")');
+      }
       await waitForWrites(0);
       await click('#cookie-preferences');
       await click('#cookie-accept');
@@ -285,8 +307,10 @@ async function main() {
       await evaluate('document.dispatchEvent(new Event("visibilitychange"));document.dispatchEvent(new Event("prerenderingchange"));');
       await new Promise(resolve => setTimeout(resolve, 120));
       await waitForWrites(1);
+      if (generalMode) await waitForWrites(2,'generalPageviews');
       await navigate();
       await waitForWrites(2);
+      if (generalMode) await waitForWrites(3,'generalPageviews');
       await click('#cookie-preferences');
       await click('#cookie-reject').catch(error => {
         if (!/context|navigat/i.test(error.message)) throw error;
@@ -294,10 +318,12 @@ async function main() {
       await wait('document.readyState==="complete" && window.noisConsent && !noisConsent.allowsStatistics() && !document.querySelector("#nois-gtm-script")');
       await navigate('/termos.html');
       await waitForWrites(2);
+      await waitForWrites(generalMode ? 5 : 0,'generalPageviews');
 
       // Dados de demonstração exclusivos do fixture para avaliar composição e períodos.
       for (let day = 0; day < 7; day++) {
         const date = new Date(Date.now() - day * 86400000);
+        if (generalMode) await record('generalPageviews', randomUUID(), date);
         for (let count = 0; count < 9 + (day * 11) % 32; count++) await record('pageviews', randomUUID(), date);
         for (let count = 0; count < 2 + (day * 7) % 8; count++) await record('authorized', randomUUID(), date);
       }
@@ -318,13 +344,16 @@ async function main() {
       await wait('!document.querySelector("#dashboard").hidden');
       await check('consulta autorizada renderiza tabela e gráfico semanal',
         'document.querySelector("#days").rows.length===7 && document.querySelector("#chart").children.length===7 && document.querySelector("#failed").textContent==="1" && !__cspViolations.length');
+      await check('painel diferencia medição geral e visualizações consentidas', generalMode
+        ? 'document.querySelector("#generalPageviews").textContent==="12" && document.querySelector("#general-status").textContent.includes("Primeira visualização")'
+        : '["#generalPageviews","#estimatedRate"].every(id=>document.querySelector(id).textContent==="—") && document.querySelector("#general-status").textContent.includes("desativada")');
       const directory = path.join(root,'output','playwright');
       fs.mkdirSync(directory,{recursive:true});
       for (const [label, width, height] of [['desktop',1280,960],['mobile',375,812]]) {
         await call('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:label==='mobile'});
         await check('painel sem overflow horizontal em '+label,'document.documentElement.scrollWidth<=document.documentElement.clientWidth');
         const {data} = await call('Page.captureScreenshot',{format:'png'});
-        fs.writeFileSync(path.join(directory,'metricas-'+label+'.png'),Buffer.from(data,'base64'));
+        fs.writeFileSync(path.join(directory,'metricas-séries-'+(generalMode?'gerais-':'consentidas-')+label+'.png'),Buffer.from(data,'base64'));
       }
       await evaluate('const period=document.querySelector("#period");period.value="last30";period.dispatchEvent(new Event("change"))');
       await check('período de 30 dias inclui linhas sem atividade','document.querySelector("#days").rows.length===30');

@@ -6,9 +6,11 @@ const { waitUntil } = require('@vercel/functions');
 const TIME_ZONE = 'America/Sao_Paulo';
 const DAY = 86400;
 const DEDUPE_TTL = 2 * DAY;
+const GENERAL_DEDUPE_TTL = 600;
 const DAILY_TTL = 90 * DAY;
 const PAGEVIEWS_PER_MINUTE = 120;
-const FIELDS = ['pageviews', 'authorized', 'failed'];
+const EVENT_FIELDS = ['pageviews', 'authorized', 'failed', 'generalPageviews'];
+const FIELDS = [...EVENT_FIELDS, 'comparableAuthorized'];
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 // Duas representações dos mesmos 32 bytes aleatórios, com comparação textual exata.
 const ADMIN_TOKEN = /^(?:[A-Za-z0-9_-]{43}|[A-Fa-f0-9]{64})$/;
@@ -21,7 +23,7 @@ const WRITE = `
 local field = ARGV[1]
 if redis.call('HEXISTS', KEYS[1], field) == 1 then return 0 end
 if field == 'failed' and redis.call('HEXISTS', KEYS[1], 'authorized') == 1 then return 0 end
-if field == 'pageviews' then
+if field == 'pageviews' or field == 'generalPageviews' then
   if tonumber(redis.call('GET', KEYS[4]) or '0') >= tonumber(ARGV[4]) then return -1 end
   if redis.call('INCR', KEYS[4]) == 1 then redis.call('EXPIRE', KEYS[4], 120) end
 end
@@ -30,19 +32,32 @@ redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2]))
 redis.call('HINCRBY', KEYS[2], field, 1)
 redis.call('EXPIRE', KEYS[2], tonumber(ARGV[3]))
 redis.call('HINCRBY', KEYS[3], field, 1)
+if field == 'generalPageviews' then
+  local started = redis.call('HGET', KEYS[3], 'generalStartedOn')
+  if not started or ARGV[5] < started then
+    redis.call('HSET', KEYS[3], 'generalStartedOn', ARGV[5])
+  end
+elseif field == 'authorized' and ARGV[6] == '1' then
+  local started = redis.call('HGET', KEYS[3], 'generalStartedOn')
+  if started and ARGV[5] >= started then
+    redis.call('HINCRBY', KEYS[2], 'comparableAuthorized', 1)
+    redis.call('HINCRBY', KEYS[3], 'comparableAuthorized', 1)
+  end
+end
 return 1
 `;
 
 const READ = `
 local rows = {}
 for i, key in ipairs(KEYS) do
-  rows[i] = redis.call('HMGET', key, 'pageviews', 'authorized', 'failed')
+  rows[i] = redis.call('HMGET', key, 'pageviews', 'authorized', 'failed', 'generalPageviews', 'comparableAuthorized')
 end
-return rows
+return {redis.call('HGET', KEYS[1], 'generalStartedOn') or false, rows}
 `;
 
 class MetricsError extends Error {}
 const enabled = () => process.env.METRICS_ENABLED === 'true';
+const generalPageviewsEnabled = () => enabled() && process.env.METRICS_GENERAL_PAGEVIEWS === 'true';
 const isId = value => typeof value === 'string' && ID.test(value);
 const digest = value => createHash('sha256').update(value).digest();
 const prefix = () => {
@@ -81,17 +96,22 @@ async function redis(command) {
 }
 
 async function record(field, id, now = new Date()) {
-  if (!FIELDS.includes(field) || !isId(id)) throw new MetricsError('invalid_event');
+  if (!EVENT_FIELDS.includes(field) || !isId(id)) throw new MetricsError('invalid_event');
+  const general = field === 'generalPageviews';
+  const collectGeneral = generalPageviewsEnabled();
+  if (general && !collectGeneral) return 0;
   const base = prefix();
-  const group = field === 'pageviews' ? 'view' : 'interaction';
+  const group = { pageviews: 'view', generalPageviews: 'general-view' }[field] || 'interaction';
+  const traffic = general ? 'general-traffic' : 'traffic';
+  const date = dayInSaoPaulo(now);
   const keys = [
     `${base}:${group}:${digest(id.toLowerCase()).toString('hex')}`,
-    `${base}:day:${dayInSaoPaulo(now)}`,
+    `${base}:day:${date}`,
     `${base}:total`,
-    `${base}:traffic:${Math.floor(now.getTime() / 60000)}`
+    `${base}:${traffic}:${Math.floor(now.getTime() / 60000)}`
   ];
   const result = await redis(['EVAL', WRITE, keys.length, ...keys, field,
-    DEDUPE_TTL, DAILY_TTL, PAGEVIEWS_PER_MINUTE]);
+    general ? GENERAL_DEDUPE_TTL : DEDUPE_TTL, DAILY_TTL, PAGEVIEWS_PER_MINUTE, date, Number(collectGeneral)]);
   if (![1, 0, -1].includes(result)) throw new MetricsError('invalid_write');
   return result;
 }
@@ -127,8 +147,12 @@ function totals(row) {
   return Object.fromEntries(FIELDS.map((field, index) => [field, values[index]]));
 }
 
-function withRate(data) {
-  return { ...data, estimatedRate: data.pageviews ? data.authorized / data.pageviews : null };
+function withRate({ comparableAuthorized, generalPageviews, ...counts }, hasGeneralHistory) {
+  return {
+    ...counts,
+    generalPageviews: hasGeneralHistory ? generalPageviews : null,
+    estimatedRate: hasGeneralHistory && generalPageviews > 0 ? comparableAuthorized / generalPageviews : null
+  };
 }
 
 async function readMetrics(now = new Date()) {
@@ -138,14 +162,23 @@ async function readMetrics(now = new Date()) {
     new Date(midnight - index * DAY * 1000).toISOString().slice(0, 10));
   const base = prefix();
   const keys = [`${base}:total`, ...dates.map(date => `${base}:day:${date}`)];
-  const rows = await redis(['EVAL', READ, keys.length, ...keys]);
+  const result = await redis(['EVAL', READ, keys.length, ...keys]);
+  if (!Array.isArray(result) || result.length !== 2) throw new MetricsError('invalid_rows');
+  const [start, rows] = result;
   if (!Array.isArray(rows) || rows.length !== keys.length) throw new MetricsError('invalid_rows');
-  const daily = dates.map((date, index) => ({ date, ...withRate(totals(rows[index + 1])) }));
+  const since = start === false || start === null ? null : start;
+  if (since !== null && (typeof since !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(since))) {
+    throw new MetricsError('invalid_rows');
+  }
+  const measured = rows.slice(1).map(totals);
+  const daily = dates.map((date, index) => ({ date, ...withRate(measured[index], since !== null && date >= since) }));
+  const hasGeneralHistory = since !== null && today >= since;
   const sum = days => withRate(Object.fromEntries(FIELDS.map(field =>
-    [field, daily.slice(0, days).reduce((count, day) => count + day[field], 0)])));
+    [field, measured.slice(0, days).reduce((count, day) => count + day[field], 0)])), hasGeneralHistory);
   return {
     timezone: TIME_ZONE, today, generatedAt: now.toISOString(), daily,
-    periods: { total: withRate(totals(rows[0])), today: sum(1), last7: sum(7), last30: sum(30) }
+    general: { enabled: generalPageviewsEnabled(), since },
+    periods: { total: withRate(totals(rows[0]), hasGeneralHistory), today: sum(1), last7: sum(7), last30: sum(30) }
   };
 }
 
@@ -159,4 +192,4 @@ function authorized(header) {
   return ADMIN_TOKEN.test(token) && timingSafeEqual(digest(token), digest(process.env.METRICS_ADMIN_TOKEN));
 }
 
-module.exports = { enabled, isId, record, recordTurnstile, logFailure, readMetrics, adminConfigured, authorized };
+module.exports = { enabled, generalPageviewsEnabled, isId, record, recordTurnstile, logFailure, readMetrics, adminConfigured, authorized };

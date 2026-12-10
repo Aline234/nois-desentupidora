@@ -12,6 +12,7 @@
   const CONFIG = {
     turnstileSiteKey: '0x4AAAAAAF70VTsOQ4Q-U5DH',
     apiEndpoint: '/api/verify-turnstile',
+    generalPageviews: false,
     qualificationSteps: ['service', 'neighborhood', 'urgency']
   };
   const directContact = [
@@ -820,20 +821,38 @@
   }
 
   function initPageviews() {
-    let recorded = false;
-    const recordPageview = () => {
-      if (recorded || document.prerendering || document.visibilityState !== 'visible'
-          || !window.noisConsent?.allowsStatistics()) return;
-      const id = window.crypto?.randomUUID?.();
-      if (!id) return;
-      recorded = true;
+    let consentRecorded = false;
+    let generalRecorded = false;
+    const send = (id, general) => {
       fetch('/api/pageviews', {
         method: 'POST',
         mode: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id }),
-        keepalive: true
+        body: JSON.stringify(general ? { id, kind: 'general' } : { id }),
+        keepalive: true,
+        // No alias de teste a sessão da Vercel é necessária para acessar o endpoint protegido.
+        ...(general && {
+          credentials: window.location.hostname === 'nois-desentupidora-teste-aline-9883.vercel.app' ? 'same-origin' : 'omit',
+          referrerPolicy: 'no-referrer'
+        })
       }).catch(() => {});
+    };
+    const recordPageview = () => {
+      if (document.prerendering || document.visibilityState !== 'visible') return;
+      if (CONFIG.generalPageviews && !generalRecorded) {
+        const id = window.crypto?.randomUUID?.();
+        if (id) {
+          generalRecorded = true;
+          send(id, true);
+        }
+      }
+      if (!consentRecorded && window.noisConsent?.allowsStatistics()) {
+        const id = window.crypto?.randomUUID?.();
+        if (id) {
+          consentRecorded = true;
+          send(id, false);
+        }
+      }
     };
     document.addEventListener('visibilitychange', recordPageview);
     document.addEventListener('prerenderingchange', recordPageview);

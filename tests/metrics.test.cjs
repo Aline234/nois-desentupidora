@@ -76,7 +76,7 @@ test('HTTP de visualizações deduplica retries e exige origem e contexto de nav
   assert.equal((await view(id, {}, { id, path: '/index.html' })).status, 400);
   assert.equal(redis.calls.length, evaluated);
   const { periods } = await readMetrics();
-  assert.deepEqual(periods.total, { pageviews: 1, authorized: 0, failed: 0, estimatedRate: 0 });
+  assert.deepEqual(periods.total, { pageviews: 1, authorized: 0, failed: 0, generalPageviews: null, estimatedRate: null });
   assert.ok(redis.calls[0][0].endsWith(':' + require('node:crypto').createHash('sha256').update(id).digest('hex')));
   assert.ok(!JSON.stringify(redis.calls).includes(id));
   assert.ok([...redis.expiry.values()].includes(172800));
@@ -104,13 +104,13 @@ test('Redis compartilhado separa totais, dias, limitação de tráfego e dedupli
   const timestamp = new Date('2026-12-10T14:00:05Z');
   const viewId = randomUUID();
   const interactionId = randomUUID();
-  const zero = { pageviews: 0, authorized: 0, failed: 0, estimatedRate: null };
+  const zero = { pageviews: 0, authorized: 0, failed: 0, generalPageviews: null, estimatedRate: null };
   process.env.VERCEL_ENV = 'preview';
   assert.equal(await record('pageviews', viewId, timestamp), 1);
   assert.equal(await record('authorized', interactionId, timestamp), 1);
   assert.equal(await record('failed', randomUUID(), timestamp), 1);
   assert.deepEqual((await readMetrics(timestamp)).periods.today,
-    { pageviews: 1, authorized: 1, failed: 1, estimatedRate: 1 });
+    { pageviews: 1, authorized: 1, failed: 1, generalPageviews: null, estimatedRate: null });
 
   process.env.VERCEL_ENV = 'production';
   const clean = await readMetrics(timestamp);
@@ -150,6 +150,9 @@ test('limite global de visualizações não cobra duplicatas nem limita autoriza
   }
   assert.equal(await record('pageviews', id, now), 0);
   assert.equal(await record('pageviews', randomUUID(), now), -1);
+  process.env.METRICS_GENERAL_PAGEVIEWS = 'true';
+  assert.equal(await record('generalPageviews', id, now), 1);
+  assert.equal(await record('generalPageviews', id, now), 0);
   assert.equal(await record('authorized', randomUUID(), now), 1);
   assert.equal(await record('pageviews', randomUUID(), new Date('2026-12-10T14:01:00Z')), 1);
 });
@@ -178,7 +181,7 @@ test('falhas do Siteverify são agregadas, sucesso real autoriza uma vez por int
   assert.equal(response.status, 502);
   assert.equal((await response.json()).whatsappUrl, undefined);
   assert.deepEqual((await readMetrics()).periods.total,
-    { pageviews: 0, authorized: 1, failed: 2, estimatedRate: null });
+    { pageviews: 0, authorized: 1, failed: 2, generalPageviews: null, estimatedRate: null });
   assert.ok(!/local-turnstile-test-only|203\.0\.113|5511950566792/.test(JSON.stringify(redis.calls)));
 });
 
@@ -206,7 +209,7 @@ test('Redis indisponível não interfere no WhatsApp e retorna erro redigido na 
   }
 });
 
-test('agregações usam calendário de São Paulo, incluem dias vazios e calculam a taxa ponderada', async () => {
+test('histórico consentido usa o calendário de São Paulo sem preencher a série geral', async () => {
   const time = str => new Date(str);
   for (const [field, timestamp] of [
     ['pageviews', '2026-12-10T02:59:59Z'],
@@ -225,13 +228,79 @@ test('agregações usam calendário de São Paulo, incluem dias vazios e calcula
   assert.equal(today, '2026-12-10');
   assert.equal(daily.length, 30);
   assert.equal(daily[1].date, '2026-12-09');
-  assert.equal(daily[1].estimatedRate, 1);
+  assert.equal(daily[1].estimatedRate, null);
   assert.equal(daily[2].estimatedRate, null);
   assert.equal(daily.at(-1).date, '2026-11-11');
-  assert.deepEqual(periods.today, { pageviews: 2, authorized: 0, failed: 1, estimatedRate: 0 });
-  assert.deepEqual(periods.last7, { pageviews: 3, authorized: 1, failed: 1, estimatedRate: 1 / 3 });
-  assert.deepEqual(periods.last30, { pageviews: 4, authorized: 2, failed: 1, estimatedRate: 0.5 });
-  assert.deepEqual(periods.total, { pageviews: 5, authorized: 2, failed: 1, estimatedRate: 0.4 });
+  const generalUnavailable = { generalPageviews: null, estimatedRate: null };
+  assert.deepEqual(periods.today, { pageviews: 2, authorized: 0, failed: 1, ...generalUnavailable });
+  assert.deepEqual(periods.last7, { pageviews: 3, authorized: 1, failed: 1, ...generalUnavailable });
+  assert.deepEqual(periods.last30, { pageviews: 4, authorized: 2, failed: 1, ...generalUnavailable });
+  assert.deepEqual(periods.total, { pageviews: 5, authorized: 2, failed: 1, ...generalUnavailable });
+});
+
+test('HTTP geral exige ativação e grava somente o evento, com deduplicação de curta duração', async () => {
+  const id = randomUUID();
+  const event = { id, kind: 'general' };
+  assert.equal((await view(id, {}, event)).status, 204);
+  assert.equal(redis.calls.length, 0);
+  process.env.METRICS_GENERAL_PAGEVIEWS = 'true';
+  assert.equal((await view(id, { 'sec-purpose': 'prefetch' }, event)).status, 204);
+  assert.equal((await view(id, { 'user-agent': 'ExampleBot' }, event)).status, 204);
+  assert.equal((await view(id, { origin: 'https://untrusted.example' }, event)).status, 403);
+  assert.equal((await view(id, {}, { ...event, campaign: 'sensitive-query' })).status, 400);
+  assert.equal(redis.calls.length, 0);
+  const repeated = await Promise.all([view(id, {}, event), view(id, {}, event), view(id, {}, event)]);
+  assert.deepEqual(repeated.map(response => response.status), [204, 204, 204]);
+  const write = redis.calls[0];
+  assert.ok(write[0].includes(':general-view:'));
+  assert.equal(redis.expiry.get(write[0]), 600);
+  assert.ok(write[3].includes(':general-traffic:'));
+  assert.ok(!JSON.stringify(redis.calls).includes(id));
+  let metrics = await readMetrics();
+  assert.deepEqual(metrics.general, { enabled: true, since: metrics.today });
+  assert.equal(metrics.periods.total.generalPageviews, 1);
+  assert.equal(metrics.periods.total.pageviews, 0);
+  assert.equal((await view(id)).status, 204);
+  metrics = await readMetrics();
+  assert.equal(metrics.periods.total.generalPageviews, 1);
+  assert.equal(metrics.periods.total.pageviews, 1);
+  redis.fail(true);
+  assert.equal((await view(randomUUID(), {}, { id: randomUUID(), kind: 'general' })).status, 503);
+  assert.equal((await verify(randomUUID())).status, 200);
+});
+
+test('a taxa usa apenas autorizações registradas durante a coleta geral e não altera a série anterior', async () => {
+  const yesterday = new Date('2026-12-10T02:59:59Z');
+  const today = new Date('2026-12-10T03:00:00Z');
+  const tomorrow = new Date('2026-12-11T03:00:00Z');
+  process.env.METRICS_GENERAL_PAGEVIEWS = 'true';
+  await record('authorized', randomUUID(), yesterday);
+  await record('authorized', randomUUID(), today);
+  await record('pageviews', randomUUID(), yesterday);
+  const id = randomUUID();
+  await record('generalPageviews', id, today);
+  for (let index = 0; index < 2; index++) await record('authorized', randomUUID(), today);
+  let summary = await readMetrics(tomorrow);
+  assert.deepEqual(summary.general, { enabled: true, since: '2026-12-10' });
+  assert.equal(summary.daily[2].generalPageviews, null);
+  assert.equal(summary.periods.today.estimatedRate, null);
+  assert.equal(summary.periods.total.estimatedRate, 2);
+  assert.equal(summary.periods.total.authorized, 4);
+  assert.equal(summary.periods.total.pageviews, 1);
+  assert.equal(summary.periods.last7.estimatedRate, 2);
+  assert.equal(summary.periods.last30.estimatedRate, 2);
+  process.env.METRICS_GENERAL_PAGEVIEWS = 'false';
+  await record('authorized', randomUUID(), tomorrow);
+  assert.equal(await record('generalPageviews', randomUUID(), tomorrow), 0);
+  summary = await readMetrics(tomorrow);
+  assert.equal(summary.general.enabled, false);
+  assert.equal(summary.periods.total.authorized, 5);
+  assert.equal(summary.periods.total.estimatedRate, 2);
+  process.env.VERCEL_ENV = 'preview';
+  process.env.METRICS_GENERAL_PAGEVIEWS = 'true';
+  assert.equal((await readMetrics(tomorrow)).periods.total.generalPageviews, null);
+  assert.equal(await record('generalPageviews', id, today), 1);
+  assert.equal((await readMetrics(tomorrow)).periods.total.generalPageviews, 1);
 });
 
 test('as duas rotas administrativas protegem dados e jamais os armazenam em cache', async () => {

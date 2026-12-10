@@ -41,20 +41,22 @@
         </div>
       </div>
       <dl class="totals">
-        <div><dt>Visualizações de página</dt><dd id="pageviews">—</dd></div>
-        <div class="highlight"><dt>Solicitações autorizadas</dt><dd id="authorized">—</dd></div>
-        <div><dt>Falhas de validação</dt><dd id="failed">—</dd></div>
+        <div><dt>Visualizações gerais</dt><dd id="generalPageviews">—</dd></div>
+        <div><dt>Visualizações com consentimento</dt><dd id="pageviews">—</dd></div>
+        <div class="highlight"><dt>Solicitações autorizadas pelo Turnstile</dt><dd id="authorized">—</dd></div>
+        <div><dt>Falhas de validação do Turnstile</dt><dd id="failed">—</dd></div>
         <div><dt>Conversão estimada</dt><dd id="estimatedRate">—</dd></div>
       </dl>
-      <p class="definition">Visualizações dependem da autorização para estatísticas. Solicitações autorizadas são verificações aprovadas pelo servidor. A taxa divide essas solicitações pelas visualizações medidas. As bases podem diferir, e a taxa pode ultrapassar 100%. Uma autorização não confirma a abertura do aplicativo ou o envio de mensagem.</p>
+      <p id="general-status"></p>
+      <p class="definition">As visualizações contam páginas medidas. Uma pessoa pode gerar várias visualizações. A conversão estimada divide as autorizações registradas durante a coleta geral pelas visualizações gerais do mesmo intervalo. As bases podem diferir, e a taxa pode ultrapassar 100%. A autorização confirma a aprovação do Turnstile pelo servidor. A abertura do aplicativo e o envio de mensagens ficam fora desta medição.</p>
       <section class="daily" aria-labelledby="daily-title">
         <h2 id="daily-title">Histórico diário</h2>
         <p id="daily-period"></p>
-        <div class="legend" aria-hidden="true"><span class="view-key">Visualizações</span><span class="authorization-key">Autorizações</span></div>
+        <div class="legend" aria-hidden="true"><span class="general-key">Visualizações gerais</span><span class="consent-key">Com consentimento</span><span class="authorization-key">Autorizações</span></div>
         <div id="chart" aria-hidden="true"></div>
         <div class="table-scroll" tabindex="0" role="region" aria-label="Tabela de métricas por dia">
           <table>
-            <thead><tr><th scope="col">Dia</th><th scope="col">Visualizações</th><th scope="col">Autorizações</th><th scope="col">Falhas</th><th scope="col">Taxa</th></tr></thead>
+            <thead><tr><th scope="col">Dia</th><th scope="col">Vis. gerais</th><th scope="col">Vis. consentidas</th><th scope="col">Autorizações</th><th scope="col">Falhas</th><th scope="col">Taxa</th></tr></thead>
             <tbody id="days"></tbody>
           </table>
         </div>

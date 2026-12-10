@@ -1,5 +1,91 @@
 # NÓIS Desentupidora — implantação e validação
 
+## Avaliação prévia da contagem geral
+
+**Situação: aguardando revisão jurídica e de privacidade.** A contagem geral
+fica desativada por padrão, inclusive no Preview público. Essa decisão não
+interrompe as visualizações consentidas nem a contagem operacional do Turnstile.
+
+| Modalidade | Finalidade e dados |
+| --- | --- |
+| Contagem técnica geral proposta | Medir, de forma agregada, a procura pelo site e situar o volume de solicitações de atendimento. O Redis recebe somas por dia e um hash temporário de valor aleatório gerado para uma única visualização. |
+| Visualizações com consentimento | Série histórica já existente, iniciada após escolha explícita no banner. Usa um identificador diferente e permanece separada. |
+| Rastreamento individual | Identificação de pessoas ou dispositivos e associação de visitas entre páginas ou sessões. Essa finalidade fica fora da contagem geral. |
+
+A série consentida tem uma cobertura diferente da série de autorizações e
+não basta para estimar a proporção entre páginas medidas e solicitações. A
+contagem geral proposta coleta somente a ocorrência de uma página visível.
+Mantém o identificador aleatório em memória pelo tempo de vida do documento
+e seu hash de deduplicação no Redis por 10 minutos. A aplicação não recebe
+URL visitada, referência de campanha ou escolha de consentimento no corpo
+desse evento. Usa metadados de navegação e a identificação declarada do
+navegador em memória para filtrar automação. A aplicação não armazena IP,
+user-agent, cookies, fingerprint, parâmetros de URL ou identificadores
+duráveis para essa finalidade. Vercel e outros provedores ainda podem
+tratar dados técnicos de conexão conforme suas próprias configurações e logs.
+
+Se houver tratamento de dados pessoais na operação, a base a avaliar é o
+legítimo interesse, conforme os arts. 7º, IX e 10 da LGPD. A ausência de
+cookies não decide a base legal. Cabe ao controlador documentar a finalidade,
+verificar alternativas menos invasivas, ponderar a expectativa de quem
+recusa a medição opcional, considerar o tratamento técnico e a retenção
+nos provedores, e definir transparência e exercício de direitos antes da
+ativação. A análise deve considerar correlação por logs e a diferença entre
+um contador agregado e os dados transitórios que o alimentam. A avaliação
+já feita neste projeto é técnica e preliminar.
+[LGPD](https://www.planalto.gov.br/ccivil_03/_ato2015-2018/2018/lei/l13709compilado.htm)
+· [Guia de legítimo interesse da ANPD](https://www.gov.br/anpd/pt-br/assuntos/noticias/anpd-lanca-guia-orientativo-sobre-legitimo-interesse)
+· [Guia de cookies da ANPD](https://www.gov.br/anpd/pt-br/assuntos/noticias-periodo-eleitoral/anpd-lanca-guia-orientativo-201ccookies-e-protecao-de-dados-pessoais201d)
+
+### Configuração e séries
+
+- A série geral exige dois controles habilitados no ambiente aprovado. O
+  navegador só envia o evento se `CONFIG.generalPageviews` estiver em `true`
+  em `script.js`. A API só o registra se `METRICS_GENERAL_PAGEVIEWS=true`
+  e `METRICS_ENABLED=true` estiverem definidos na Vercel. Mantenha o primeiro
+  controle em `false` e a variável de contagem geral ausente ou em `false`
+  enquanto a análise estiver pendente. A configuração padrão não faz uma
+  requisição adicional para consultar se a coleta está ativa.
+- A API geral usa `POST /api/pageviews` com o mesmo escopo de origem do
+  endpoint existente. A página envia somente o tipo de evento e um UUID
+  criado para aquele documento, sem referenciador. No domínio público a
+  requisição omite credenciais. No alias protegido de Preview, a sessão
+  existente da Vercel autoriza acesso ao endpoint; a coleta não lê seu cookie
+  nem depende de cookies opcionais. A série consentida usa outro UUID e
+  continua controlada pelo banner. As tags e os eventos do GTM seguem o fluxo
+  atual.
+- Cada ambiente usa seu namespace do Redis existente. A série geral tem
+  grupo de deduplicação e limite de tráfego independentes da série consentida.
+  Cada documento visível pode contribuir uma vez para cada série. Uma nova
+  abertura ou atualização de página pode contar novamente. Pré-carregamentos
+  ignorados, bloqueadores, falhas de rede ou Redis e automações podem afetar
+  a cobertura. Metadados HTTP podem ser forjados, e o limite de volume pode
+  excluir visualizações legítimas em picos.
+- O Redis grava a primeira data da série geral em `America/Sao_Paulo`.
+  Dias anteriores ficam sem valor para essa série, sem preenchimento
+  retroativo. A taxa usa autorizações registradas durante a coleta geral,
+  a partir da primeira gravação, divididas pelas visualizações gerais.
+  Autorizações anteriores à série ou registradas durante pausas continuam nos
+  totais operacionais, mas ficam fora da taxa. O painel exibe `—` quando
+  não há denominador. A taxa pode passar de 100% porque as bases diferem.
+
+### Validação e rollback da contagem geral
+
+Rode `npm test`, `node tests/browser.cjs --metrics` e
+`node tests/browser.cjs --metrics-general`. O último modo habilita os dois
+controles somente no servidor de teste local. Para conferir o atendimento,
+rode `node tests/browser.cjs --whatsapp-preview`. Para validar Upstash real
+sem coletar tráfego do público, use eventos sintéticos em chaves temporárias
+de um build de Preview, confirme a leitura de um novo processo e remova
+somente as chaves do teste.
+
+Se precisar pausar a contagem geral, deixe `METRICS_GENERAL_PAGEVIEWS=false`
+e faça redeploy. Volte também `CONFIG.generalPageviews` para `false` para
+interromper o envio pelo navegador. Para reverter este Preview inteiro,
+aponte o alias de teste para `dpl_E6h6NoTNCXpUAtFWHNhe6KNWoA1o`
+(`nois-desentupidora-g815m7w5w-aline-9883.vercel.app`). Essa operação mantém
+as séries existentes e não remove dados do Upstash.
+
 ## Publicação das métricas em Production
 
 O domínio oficial usa WhatsApp direto com Turnstile. O painel fica em
@@ -37,16 +123,17 @@ dados antigos do Google.
 
 | Indicador | O que é medido |
 | --- | --- |
-| Visualizações de página | Um documento visível com consentimento para estatísticas. Uma atualização pode contar outra visualização. |
+| Visualizações com consentimento | Um documento visível com consentimento para estatísticas. Uma atualização pode contar outra visualização. |
+| Visualizações gerais | Um documento visível quando os controles da contagem geral estão habilitados. |
 | Solicitações autorizadas | Uma autorização por interação, após a aprovação no Siteverify e as verificações de hostname e action. |
 | Falhas de validação | Uma rejeição ou erro do Siteverify por interação, antes de uma eventual aprovação. Erros anteriores à consulta ao Cloudflare e falhas no widget que não chegam ao servidor ficam fora. |
-| Conversão estimada | Autorizações divididas por visualizações medidas. Sem visualizações, a taxa fica em branco. |
+| Conversão estimada | Autorizações do intervalo de coleta geral divididas pelas visualizações gerais desse intervalo. Sem denominador, o painel exibe `—`. |
 
-As visualizações representam páginas, não visitantes únicos. Autorizar uma
-solicitação não confirma a abertura do WhatsApp nem o envio de mensagem. O
-denominador exige consentimento e o numerador é operacional, portanto a taxa
-pode ultrapassar 100%. Uma interação pode registrar uma falha e depois uma
-autorização se a pessoa tentar novamente.
+As visualizações representam páginas. Uma pessoa pode gerar várias visualizações.
+Autorizar uma solicitação confirma a aprovação do Turnstile pelo servidor.
+A abertura do WhatsApp e o envio de mensagens ficam fora da métrica. A taxa
+pode ultrapassar 100% porque as bases diferem. Uma interação pode registrar
+uma falha e depois uma autorização se a pessoa tentar novamente.
 
 ### Provisionar o Redis na Vercel
 
@@ -114,7 +201,8 @@ incorreta retorna HTTP 401 sem consultar o banco. O 401 da proteção da própri
 Vercel pode chegar antes da função. Abra o painel autenticado na Vercel e
 informe a credencial no formulário para validar a leitura.
 
-Se houver 503 em `/api/pageviews`, filtre por `[metrics] pageviews`. Vale a
+Se houver 503 em `/api/pageviews`, filtre por `[metrics] pageviews` ou
+`[metrics] generalPageviews`. Vale a
 mesma lista de falhas do Redis, com `invalid_write` para resultado de escrita
 inesperado. Uma falha desse banco não interrompe o atendimento pelo WhatsApp.
 

@@ -8,7 +8,9 @@ const updateTime = new Intl.DateTimeFormat('pt-BR', {
   hour: '2-digit', minute: '2-digit', timeZone: 'America/Sao_Paulo'
 });
 const dateLabel = date => dates.format(new Date(date + 'T00:00:00Z'));
+const countLabel = value => value === null ? '—' : numbers.format(value);
 const rate = value => value === null ? '—' : percent.format(value);
+const countFields = ['generalPageviews', 'pageviews', 'authorized', 'failed'];
 let credential = '';
 let data = null;
 let pending;
@@ -22,22 +24,29 @@ function render() {
   if (!data) return;
   const period = element('period').value;
   const summary = data.periods[period];
-  for (const key of ['pageviews', 'authorized', 'failed']) element(key).textContent = numbers.format(summary[key]);
+  for (const key of countFields) element(key).textContent = countLabel(summary[key]);
   element('estimatedRate').textContent = rate(summary.estimatedRate);
   element('as-of').textContent = `Atualizado às ${updateTime.format(new Date(data.generatedAt))} · horário de São Paulo`;
+  const { enabled, since } = data.general;
+  const collectionStatus = enabled ? 'Recebimento da contagem geral habilitado.' : 'Contagem geral desativada.';
+  element('general-status').textContent = since
+    ? `${collectionStatus} Primeira visualização geral registrada em ${dateLabel(since)}.`
+    : collectionStatus;
 
   const count = { today: 1, last7: 7, last30: 30, total: 30 }[period];
   const days = data.daily.slice(0, count);
   element('daily-period').textContent = `${dateLabel(days.at(-1).date)} a ${dateLabel(days[0].date)}`;
-  const max = Math.max(1, ...days.flatMap(day => [day.pageviews, day.authorized]));
+  const max = Math.max(1, ...days.flatMap(day => [day.generalPageviews ?? 0, day.pageviews, day.authorized]));
   const chart = days.slice().reverse().map(day => {
     const group = document.createElement('div');
     group.className = 'bars';
-    group.title = `${dateLabel(day.date)} · ${day.pageviews} visualizações · ${day.authorized} autorizações`;
-    for (const count of [day.pageviews, day.authorized]) {
+    group.title = `${dateLabel(day.date)} · Gerais ${countLabel(day.generalPageviews)} · Consentidas ${day.pageviews} · Autorizações ${day.authorized}`;
+    for (const [style, count] of [
+      ['general-key', day.generalPageviews], ['consent-key', day.pageviews], ['authorization-key', day.authorized]
+    ]) {
       const bar = document.createElement('span');
-      bar.className = 'bar';
-      bar.style.setProperty('--height', (count / max * 100) + '%');
+      bar.classList.add('bar', style);
+      bar.style.setProperty('--height', ((count ?? 0) / max * 100) + '%');
       group.append(bar);
     }
     return group;
@@ -51,8 +60,7 @@ function render() {
     heading.scope = 'row';
     heading.textContent = dateLabel(day.date);
     row.append(heading);
-    for (const value of [numbers.format(day.pageviews), numbers.format(day.authorized),
-      numbers.format(day.failed), rate(day.estimatedRate)]) {
+    for (const value of [...countFields.map(field => countLabel(day[field])), rate(day.estimatedRate)]) {
       const cell = document.createElement('td');
       cell.textContent = value;
       row.append(cell);
@@ -75,7 +83,8 @@ function logout() {
   element('logout').hidden = true;
   element('days').replaceChildren();
   element('chart').replaceChildren();
-  for (const key of ['pageviews', 'authorized', 'failed', 'estimatedRate']) element(key).textContent = '—';
+  for (const key of [...countFields, 'estimatedRate']) element(key).textContent = '—';
+  element('general-status').textContent = '';
   status('');
 }
 
@@ -111,7 +120,7 @@ async function load() {
     element('login').hidden = true;
     element('dashboard').hidden = false;
     element('logout').hidden = false;
-    status(result.periods.total.pageviews || result.periods.total.authorized || result.periods.total.failed
+    status(countFields.some(field => result.periods.total[field] > 0)
       ? '' : 'Nenhuma métrica registrada desde a ativação.');
     if (newLogin) element('period').focus();
   } catch {

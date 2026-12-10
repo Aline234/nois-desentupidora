@@ -1,5 +1,5 @@
 'use strict';
-const { enabled, isId, record, logFailure } = require('./_metrics');
+const { enabled, generalPageviewsEnabled, isId, record, logFailure } = require('./_metrics');
 
 const PUBLIC_ORIGINS = [
   'https://www.noisdesentupidora.com.br',
@@ -40,20 +40,24 @@ module.exports = async function pageviews(req, res) {
       || !agent || /bot\b|crawler|spider|headless|preview|curl\b|wget\b|python-requests/i.test(agent)) {
     return res.status(204).end();
   }
+  const body = req.body;
+  const general = body?.kind === 'general';
   if (!/^application\/json(?:\s*;|$)/i.test(headers['content-type'] || '')
-      || !req.body || Array.isArray(req.body) || !isId(req.body.id)
-      || Object.keys(req.body).length !== 1) {
+      || !body || Array.isArray(body) || !isId(body.id)
+      || Object.keys(body).length !== (general ? 2 : 1)) {
     return res.status(400).end();
   }
+  if (general && !generalPageviewsEnabled()) return res.status(204).end();
+  const field = general ? 'generalPageviews' : 'pageviews';
   try {
-    const status = await record('pageviews', req.body.id);
+    const status = await record(field, body.id);
     if (status === -1) {
       res.setHeader('Retry-After', '60');
       return res.status(429).end();
     }
     return res.status(204).end();
   } catch (error) {
-    logFailure('pageviews', error);
+    logFailure(field, error);
     return res.status(503).end();
   }
 };

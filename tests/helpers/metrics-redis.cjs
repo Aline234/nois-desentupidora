@@ -60,7 +60,8 @@ function createMetricsRedis() {
   const expiry = new Map();
   const calls = [];
   let unavailable = false;
-  function redisCall([command, key, field, value]) {
+  function redisCall([command, key, ...args]) {
+    const [field, value] = args;
     const entry = entries.get(key);
     switch (command) {
       case 'HEXISTS': return Number(entry?.has(field) || false);
@@ -73,11 +74,12 @@ function createMetricsRedis() {
       case 'EXPIRE':
         expiry.set(key, Number(field));
         return 1;
-      case 'HMGET': return ['pageviews', 'authorized', 'failed'].map(name => entry?.get(name) ?? false);
+      case 'HGET': return entry?.get(field) ?? false;
+      case 'HMGET': return args.map(name => entry?.get(name) ?? false);
       case 'HSET':
       case 'HINCRBY': {
         const hash = entry ?? new Map();
-        const next = command === 'HSET' ? Number(value) : (hash.get(field) || 0) + Number(value);
+        const next = command === 'HSET' ? value : Number(hash.get(field) || 0) + Number(value);
         hash.set(field, next);
         entries.set(key, hash);
         return next;
@@ -98,11 +100,12 @@ function createMetricsRedis() {
   return { fetch, calls, entries, expiry, fail(value) { unavailable = value; } };
 }
 
-function setupMetrics({ encoding = 'base64url' } = {}) {
+function setupMetrics({ encoding = 'base64url', general = false } = {}) {
   const originalFetch = global.fetch;
   const fixture = createMetricsRedis();
   const env = {
     METRICS_ENABLED: 'true',
+    METRICS_GENERAL_PAGEVIEWS: String(general),
     METRICS_ADMIN_TOKEN: require('node:crypto').randomBytes(32).toString(encoding),
     UPSTASH_REDIS_REST_URL: 'https://metrics-test.upstash.io',
     UPSTASH_REDIS_REST_TOKEN: 'local-redis-test-only',
