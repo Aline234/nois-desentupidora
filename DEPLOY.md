@@ -2,65 +2,63 @@
 
 ## Avaliação prévia da contagem geral
 
-**Situação: aguardando revisão jurídica e de privacidade.** A contagem geral
-fica desativada por padrão, inclusive no Preview público. Essa decisão não
-interrompe as visualizações consentidas nem a contagem operacional do Turnstile.
+**Teste de balanceamento preliminar de 12/12/2026.** O teste está restrito ao
+Preview autenticado. A ativação em Production depende da aprovação do
+controlador. Visualizações consentidas e resultados do Turnstile seguem
+como séries separadas.
 
-| Modalidade | Finalidade e dados |
+| Etapa | Avaliação preliminar |
 | --- | --- |
-| Contagem técnica geral proposta | Medir, de forma agregada, a procura pelo site e situar o volume de solicitações de atendimento. O Redis recebe somas por dia e um hash temporário de valor aleatório gerado para uma única visualização. |
-| Visualizações com consentimento | Série histórica já existente, iniciada após escolha explícita no banner. Usa um identificador diferente e permanece separada. |
-| Rastreamento individual | Identificação de pessoas ou dispositivos e associação de visitas entre páginas ou sessões. Essa finalidade fica fora da contagem geral. |
+| Finalidade | Medir a procura pelo site em contagens diárias e contextualizar o volume de solicitações de atendimento. A coleta geral fica fora da atribuição de anúncios, personalização e criação de perfis. |
+| Necessidade e alternativas | A série consentida cobre apenas quem aceitou o banner e segue útil para seu recorte. Cliques em anúncios medem interações com anúncios, que podem ocorrer sem carregamento da página. Analisar logs brutos permitiria examinar mais dados do que o necessário. O desenho proposto usa um evento mínimo quando o documento fica visível. |
+| Minimização | O corpo contém apenas `{"kind":"general"}`, enviado sem referenciador. A aplicação usa metadados de navegação e user-agent durante o filtro de automação. O Upstash recebe somas diárias e totais, limite agregado por minuto e primeira data da série. A coleta geral não gera IDs ou hashes por visualização e não grava IP, user-agent, gclid, parâmetros pessoais, escolha de cookies, telefone, mensagens ou histórico. |
+| Expectativa e riscos | Quem recusa ou ignora o banner pode esperar que estatísticas parem. É preciso explicar a finalidade da contagem geral e a diferença em relação às tags opcionais. Vercel e outros provedores podem tratar dados de conexão e produzir logs. É preciso avaliar acesso, retenção, correlação e transferências internacionais aplicáveis. A coleta geral, por si só, não identifica a origem dos acessos nem demonstra a causa de uma diferença entre anúncios e painel. |
+| Salvaguardas | Acesso privado ao painel, ambiente de teste protegido, chave de desligamento, namespaces separados, rótulos de cobertura e taxas sem retroatividade. O limite por minuto do Redis expira em 120 segundos e totais diários expiram em 90 dias. A política informa a finalidade e já oferece um canal para exercer direitos. |
 
-A série consentida tem uma cobertura diferente da série de autorizações e
-não basta para estimar a proporção entre páginas medidas e solicitações. A
-contagem geral proposta coleta somente a ocorrência de uma página visível.
-Mantém o identificador aleatório em memória pelo tempo de vida do documento
-e seu hash de deduplicação no Redis por 10 minutos. A aplicação não recebe
-URL visitada, referência de campanha ou escolha de consentimento no corpo
-desse evento. Usa metadados de navegação e a identificação declarada do
-navegador em memória para filtrar automação. A aplicação não armazena IP,
-user-agent, cookies, fingerprint, parâmetros de URL ou identificadores
-duráveis para essa finalidade. Vercel e outros provedores ainda podem
-tratar dados técnicos de conexão conforme suas próprias configurações e logs.
+**Decisão sobre deduplicação.** Foi removido o identificador aleatório da
+série geral. O próprio documento marca em memória que já enviou o evento.
+O ganho de deduplicar eventos no servidor não justifica guardar um
+identificador por visualização para esta estimativa. Requisições que chegam
+mais de uma vez podem contar separadamente. A deduplicação das séries
+consentida e do Turnstile continua com as regras anteriores.
 
-Se houver tratamento de dados pessoais na operação, a base a avaliar é o
-legítimo interesse, conforme os arts. 7º, IX e 10 da LGPD. A ausência de
-cookies não decide a base legal. Cabe ao controlador documentar a finalidade,
-verificar alternativas menos invasivas, ponderar a expectativa de quem
-recusa a medição opcional, considerar o tratamento técnico e a retenção
-nos provedores, e definir transparência e exercício de direitos antes da
-ativação. A análise deve considerar correlação por logs e a diferença entre
-um contador agregado e os dados transitórios que o alimentam. A avaliação
-já feita neste projeto é técnica e preliminar.
+**Pendências para Production**
+
+1. O controlador deve confirmar a finalidade e documentar a necessidade
+   desta coleta, em vista do valor da série consentida e de alternativas.
+2. Se a operação envolver tratamento de dados pessoais, avaliar a hipótese
+   de legítimo interesse dos arts. 7º, IX e 10 da LGPD. Ponderar a expectativa
+   após a recusa, validar os riscos residuais e aprovar o teste de balanceamento.
+3. Confirmar com os provedores os dados tratados na borda, retenção e acesso
+   a logs, operadores e transferências aplicáveis. Definir por quanto tempo
+   o total agregado é necessário e revisar esse prazo.
+4. Validar e publicar a política aplicável antes de ativar a coleta no site
+   público. Confirmar o canal e o procedimento para oposição e outros direitos.
+   Registrar o responsável, a data e a decisão de aprovação.
+
 [LGPD](https://www.planalto.gov.br/ccivil_03/_ato2015-2018/2018/lei/l13709compilado.htm)
 · [Guia de legítimo interesse da ANPD](https://www.gov.br/anpd/pt-br/assuntos/noticias/anpd-lanca-guia-orientativo-sobre-legitimo-interesse)
-· [Guia de cookies da ANPD](https://www.gov.br/anpd/pt-br/assuntos/noticias-periodo-eleitoral/anpd-lanca-guia-orientativo-201ccookies-e-protecao-de-dados-pessoais201d)
+· [Definição de clique do Google Ads](https://support.google.com/google-ads/answer/31799?hl=pt-BR)
 
 ### Configuração e séries
 
-- A série geral exige dois controles habilitados no ambiente aprovado. O
-  navegador só envia o evento se `CONFIG.generalPageviews` estiver em `true`
-  em `script.js`. A API só o registra se `METRICS_GENERAL_PAGEVIEWS=true`
-  e `METRICS_ENABLED=true` estiverem definidos na Vercel. Mantenha o primeiro
-  controle em `false` e a variável de contagem geral ausente ou em `false`
-  enquanto a análise estiver pendente. A configuração padrão não faz uma
-  requisição adicional para consultar se a coleta está ativa.
+- **`METRICS_GENERAL_PAGEVIEWS`** é a variável de controle na Vercel, com
+  `METRICS_ENABLED=true` como pré-requisito do sistema de métricas. Ative-a
+  apenas na branch `feat/metricas-agregadas`, no ambiente Preview. O envio
+  no navegador está restrito ao hostname exato do alias de teste. A
+  variável deve permanecer ausente ou em `false` em Production e o domínio
+  oficial fica fora da lista do navegador até a aprovação documentada.
 - A API geral usa `POST /api/pageviews` com o mesmo escopo de origem do
-  endpoint existente. A página envia somente o tipo de evento e um UUID
-  criado para aquele documento, sem referenciador. No domínio público a
-  requisição omite credenciais. No alias protegido de Preview, a sessão
-  existente da Vercel autoriza acesso ao endpoint; a coleta não lê seu cookie
-  nem depende de cookies opcionais. A série consentida usa outro UUID e
-  continua controlada pelo banner. As tags e os eventos do GTM seguem o fluxo
-  atual.
-- Cada ambiente usa seu namespace do Redis existente. A série geral tem
-  grupo de deduplicação e limite de tráfego independentes da série consentida.
-  Cada documento visível pode contribuir uma vez para cada série. Uma nova
-  abertura ou atualização de página pode contar novamente. Pré-carregamentos
-  ignorados, bloqueadores, falhas de rede ou Redis e automações podem afetar
-  a cobertura. Metadados HTTP podem ser forjados, e o limite de volume pode
-  excluir visualizações legítimas em picos.
+  endpoint existente. A página envia somente o tipo de evento. No alias
+  protegido de Preview, o navegador usa a sessão de acesso da Vercel.
+  A aplicação não lê cookies na rota nem exige cookies opcionais.
+- Os namespaces de Preview e Production ficam separados. A série geral
+  tem um limite agregado de 120 registros por minuto, independente da
+  série consentida. O navegador envia uma vez por documento visível, inclusive
+  com silêncio ou recusa. Uma nova abertura ou um recarregamento pode contar
+  outra visualização. Bloqueadores, falhas de rede ou Redis e automações podem
+  afetar a cobertura. Repetições podem inflar o total e o limite pode excluir
+  visualizações legítimas em picos.
 - O Redis grava a primeira data da série geral em `America/Sao_Paulo`.
   Dias anteriores ficam sem valor para essa série, sem preenchimento
   retroativo. A taxa usa autorizações registradas durante a coleta geral,
@@ -79,12 +77,12 @@ sem coletar tráfego do público, use eventos sintéticos em chaves temporárias
 de um build de Preview, confirme a leitura de um novo processo e remova
 somente as chaves do teste.
 
-Se precisar pausar a contagem geral, deixe `METRICS_GENERAL_PAGEVIEWS=false`
-e faça redeploy. Volte também `CONFIG.generalPageviews` para `false` para
-interromper o envio pelo navegador. Para reverter este Preview inteiro,
-aponte o alias de teste para `dpl_E6h6NoTNCXpUAtFWHNhe6KNWoA1o`
-(`nois-desentupidora-g815m7w5w-aline-9883.vercel.app`). Essa operação mantém
-as séries existentes e não remove dados do Upstash.
+Se precisar pausar novas gravações no Preview, deixe
+`METRICS_GENERAL_PAGEVIEWS=false` e faça redeploy. Para interromper o envio
+e restaurar o Preview inteiro, aponte o alias de teste para
+`dpl_HgSFRjDLra1xLJ89aarhXgnoRznh`
+(`nois-desentupidora-cn4a0mkj0-aline-9883.vercel.app`). As séries existentes
+continuam no Upstash. O painel mostra a data da primeira gravação real.
 
 ## Publicação das métricas em Production
 

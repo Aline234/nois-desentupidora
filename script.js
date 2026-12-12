@@ -9,15 +9,16 @@
   // =========================
   // CONFIGURAÇÕES E ESTADO
   // =========================
+  const PREVIEW_HOST = 'nois-desentupidora-teste-aline-9883.vercel.app';
   const CONFIG = {
     turnstileSiteKey: '0x4AAAAAAF70VTsOQ4Q-U5DH',
     apiEndpoint: '/api/verify-turnstile',
-    generalPageviews: false,
+    generalPageviews: window.location.hostname === PREVIEW_HOST,
     qualificationSteps: ['service', 'neighborhood', 'urgency']
   };
   const directContact = [
     'www.noisdesentupidora.com.br',
-    'nois-desentupidora-teste-aline-9883.vercel.app'
+    PREVIEW_HOST
   ].includes(window.location.hostname);
 
   // Estado da pré-qualificação
@@ -823,16 +824,16 @@
   function initPageviews() {
     let consentRecorded = false;
     let generalRecorded = false;
-    const send = (id, general) => {
+    const send = body => {
       fetch('/api/pageviews', {
         method: 'POST',
         mode: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(general ? { id, kind: 'general' } : { id }),
+        body: JSON.stringify(body),
         keepalive: true,
         // No alias de teste a sessão da Vercel é necessária para acessar o endpoint protegido.
-        ...(general && {
-          credentials: window.location.hostname === 'nois-desentupidora-teste-aline-9883.vercel.app' ? 'same-origin' : 'omit',
+        ...(body.kind === 'general' && {
+          credentials: window.location.hostname === PREVIEW_HOST ? 'same-origin' : 'omit',
           referrerPolicy: 'no-referrer'
         })
       }).catch(() => {});
@@ -840,17 +841,14 @@
     const recordPageview = () => {
       if (document.prerendering || document.visibilityState !== 'visible') return;
       if (CONFIG.generalPageviews && !generalRecorded) {
-        const id = window.crypto?.randomUUID?.();
-        if (id) {
-          generalRecorded = true;
-          send(id, true);
-        }
+        generalRecorded = true;
+        send({ kind: 'general' });
       }
       if (!consentRecorded && window.noisConsent?.allowsStatistics()) {
         const id = window.crypto?.randomUUID?.();
         if (id) {
           consentRecorded = true;
-          send(id, false);
+          send({ id });
         }
       }
     };

@@ -1,5 +1,5 @@
 'use strict';
-const { enabled, generalPageviewsEnabled, isId, record, logFailure } = require('./_metrics');
+const { enabled, isId, record, recordGeneralPageview, logFailure } = require('./_metrics');
 
 const PUBLIC_ORIGINS = [
   'https://www.noisdesentupidora.com.br',
@@ -43,14 +43,13 @@ module.exports = async function pageviews(req, res) {
   const body = req.body;
   const general = body?.kind === 'general';
   if (!/^application\/json(?:\s*;|$)/i.test(headers['content-type'] || '')
-      || !body || Array.isArray(body) || !isId(body.id)
-      || Object.keys(body).length !== (general ? 2 : 1)) {
+      || !body || Array.isArray(body) || Object.keys(body).length !== 1
+      || (!general && !isId(body.id))) {
     return res.status(400).end();
   }
-  if (general && !generalPageviewsEnabled()) return res.status(204).end();
   const field = general ? 'generalPageviews' : 'pageviews';
   try {
-    const status = await record(field, body.id);
+    const status = general ? await recordGeneralPageview() : await record(field, body.id);
     if (status === -1) {
       res.setHeader('Retry-After', '60');
       return res.status(429).end();

@@ -6,7 +6,7 @@ const { request } = require('node:http');
 const { beforeEach, afterEach, test } = require('node:test');
 const { createHttpFunction } = require('./helpers/http-function.cjs');
 const { setupMetrics } = require('./helpers/metrics-redis.cjs');
-const { record, readMetrics } = require('../api/_metrics.js');
+const { record, recordGeneralPageview, readMetrics } = require('../api/_metrics.js');
 
 const host = 'www.noisdesentupidora.com.br';
 const origin = 'https://' + host;
@@ -151,8 +151,7 @@ test('limite global de visualizações não cobra duplicatas nem limita autoriza
   assert.equal(await record('pageviews', id, now), 0);
   assert.equal(await record('pageviews', randomUUID(), now), -1);
   process.env.METRICS_GENERAL_PAGEVIEWS = 'true';
-  assert.equal(await record('generalPageviews', id, now), 1);
-  assert.equal(await record('generalPageviews', id, now), 0);
+  assert.equal(await recordGeneralPageview(now), 1);
   assert.equal(await record('authorized', randomUUID(), now), 1);
   assert.equal(await record('pageviews', randomUUID(), new Date('2026-12-10T14:01:00Z')), 1);
 });
@@ -238,9 +237,9 @@ test('histórico consentido usa o calendário de São Paulo sem preencher a sér
   assert.deepEqual(periods.total, { pageviews: 5, authorized: 2, failed: 1, ...generalUnavailable });
 });
 
-test('HTTP geral exige ativação e grava somente o evento, com deduplicação de curta duração', async () => {
+test('HTTP geral exige ativação e grava somente contadores, inclusive em requisições concorrentes', async () => {
   const id = randomUUID();
-  const event = { id, kind: 'general' };
+  const event = { kind: 'general' };
   assert.equal((await view(id, {}, event)).status, 204);
   assert.equal(redis.calls.length, 0);
   process.env.METRICS_GENERAL_PAGEVIEWS = 'true';
@@ -248,25 +247,39 @@ test('HTTP geral exige ativação e grava somente o evento, com deduplicação d
   assert.equal((await view(id, { 'user-agent': 'ExampleBot' }, event)).status, 204);
   assert.equal((await view(id, { origin: 'https://untrusted.example' }, event)).status, 403);
   assert.equal((await view(id, {}, { ...event, campaign: 'sensitive-query' })).status, 400);
+  assert.equal((await view(id, {}, { ...event, id })).status, 400);
   assert.equal(redis.calls.length, 0);
   const repeated = await Promise.all([view(id, {}, event), view(id, {}, event), view(id, {}, event)]);
   assert.deepEqual(repeated.map(response => response.status), [204, 204, 204]);
   const write = redis.calls[0];
-  assert.ok(write[0].includes(':general-view:'));
-  assert.equal(redis.expiry.get(write[0]), 600);
-  assert.ok(write[3].includes(':general-traffic:'));
+  assert.ok(write[0].includes(':day:'));
+  assert.ok(write[1].endsWith(':total'));
+  assert.ok(write[2].includes(':general-traffic:'));
+  assert.equal(redis.expiry.get(write[2]), 120);
+  assert.equal(redis.entries.size, 3);
   assert.ok(!JSON.stringify(redis.calls).includes(id));
   let metrics = await readMetrics();
   assert.deepEqual(metrics.general, { enabled: true, since: metrics.today });
-  assert.equal(metrics.periods.total.generalPageviews, 1);
+  assert.equal(metrics.periods.total.generalPageviews, 3);
   assert.equal(metrics.periods.total.pageviews, 0);
   assert.equal((await view(id)).status, 204);
   metrics = await readMetrics();
-  assert.equal(metrics.periods.total.generalPageviews, 1);
+  assert.equal(metrics.periods.total.generalPageviews, 3);
   assert.equal(metrics.periods.total.pageviews, 1);
   redis.fail(true);
-  assert.equal((await view(randomUUID(), {}, { id: randomUUID(), kind: 'general' })).status, 503);
+  assert.equal((await view(id, {}, event)).status, 503);
   assert.equal((await verify(randomUUID())).status, 200);
+});
+
+test('requisições gerais concorrentes respeitam o limite e não consomem a cota consentida', async () => {
+  const now = new Date('2026-12-12T15:30:00Z');
+  process.env.METRICS_GENERAL_PAGEVIEWS = 'true';
+  const concurrent = await Promise.all(Array.from({ length: 126 }, () => recordGeneralPageview(now)));
+  assert.equal(concurrent.filter(status => status === 1).length, 120);
+  assert.equal(concurrent.filter(status => status === -1).length, 6);
+  assert.equal((await readMetrics(now)).periods.today.generalPageviews, 120);
+  assert.equal(await record('pageviews', randomUUID(), now), 1);
+  assert.equal(await recordGeneralPageview(new Date('2026-12-12T15:31:00Z')), 1);
 });
 
 test('a taxa usa apenas autorizações registradas durante a coleta geral e não altera a série anterior', async () => {
@@ -277,8 +290,7 @@ test('a taxa usa apenas autorizações registradas durante a coleta geral e não
   await record('authorized', randomUUID(), yesterday);
   await record('authorized', randomUUID(), today);
   await record('pageviews', randomUUID(), yesterday);
-  const id = randomUUID();
-  await record('generalPageviews', id, today);
+  await recordGeneralPageview(today);
   for (let index = 0; index < 2; index++) await record('authorized', randomUUID(), today);
   let summary = await readMetrics(tomorrow);
   assert.deepEqual(summary.general, { enabled: true, since: '2026-12-10' });
@@ -291,7 +303,7 @@ test('a taxa usa apenas autorizações registradas durante a coleta geral e não
   assert.equal(summary.periods.last30.estimatedRate, 2);
   process.env.METRICS_GENERAL_PAGEVIEWS = 'false';
   await record('authorized', randomUUID(), tomorrow);
-  assert.equal(await record('generalPageviews', randomUUID(), tomorrow), 0);
+  assert.equal(await recordGeneralPageview(tomorrow), 0);
   summary = await readMetrics(tomorrow);
   assert.equal(summary.general.enabled, false);
   assert.equal(summary.periods.total.authorized, 5);
@@ -299,7 +311,7 @@ test('a taxa usa apenas autorizações registradas durante a coleta geral e não
   process.env.VERCEL_ENV = 'preview';
   process.env.METRICS_GENERAL_PAGEVIEWS = 'true';
   assert.equal((await readMetrics(tomorrow)).periods.total.generalPageviews, null);
-  assert.equal(await record('generalPageviews', id, today), 1);
+  assert.equal(await recordGeneralPageview(today), 1);
   assert.equal((await readMetrics(tomorrow)).periods.total.generalPageviews, 1);
 });
 

@@ -124,7 +124,7 @@ async function main() {
       }
       if (ext === '.js' && path.basename(file) === 'script.js') {
         body = body.toString('utf8').replace('https://challenges.cloudflare.com/turnstile/v0/api.js?', '/__turnstile.js?');
-        if (generalMode) body = body.replace('generalPageviews: false', 'generalPageviews: true');
+        if (generalMode) body = body.replace('generalPageviews: window.location.hostname === PREVIEW_HOST', 'generalPageviews: true');
       }
       if (ext === '.js' && path.basename(file) === 'consent.js') {
         body = body.toString('utf8').replace('https://www.googletagmanager.com/gtm.js?id=', '/__gtm.js?id=');
@@ -265,9 +265,10 @@ async function main() {
       await evaluate('window.__widgets.at(-1).options.callback(' + JSON.stringify(token) + ')');
     }
     if (metricsMode) {
-      const { record } = require('../api/_metrics.js');
+      const { record, recordGeneralPageview } = require('../api/_metrics.js');
       const { randomUUID } = require('node:crypto');
-      const viewWrites = field => metricFixture.calls.filter(call => call[4] === field).length;
+      const viewWrites = field => metricFixture.calls.filter(call => field === 'generalPageviews'
+        ? call[2].includes(':general-traffic:') : call[4] === field).length;
       const waitForWrites = async (expected, field = 'pageviews') => {
         for (let attempt = 0; attempt < 60 && viewWrites(field) < expected; attempt++) {
           await new Promise(resolve => setTimeout(resolve, 25));
@@ -291,7 +292,7 @@ async function main() {
         await navigate();
         assert.equal(metricRequests.length,0);
       }
-      await check('silêncio mantém estatísticas desativadas', '!noisConsent.allowsStatistics()');
+      await check('silêncio mantém estatísticas opcionais desativadas', '!noisConsent.allowsStatistics()');
       await click('#cookie-reject');
       await navigate('/termos.html');
       if (generalMode) {
@@ -323,7 +324,7 @@ async function main() {
       // Dados de demonstração exclusivos do fixture para avaliar composição e períodos.
       for (let day = 0; day < 7; day++) {
         const date = new Date(Date.now() - day * 86400000);
-        if (generalMode) await record('generalPageviews', randomUUID(), date);
+        if (generalMode) await recordGeneralPageview(date);
         for (let count = 0; count < 9 + (day * 11) % 32; count++) await record('pageviews', randomUUID(), date);
         for (let count = 0; count < 2 + (day * 7) % 8; count++) await record('authorized', randomUUID(), date);
       }
@@ -347,6 +348,8 @@ async function main() {
       await check('painel diferencia medição geral e visualizações consentidas', generalMode
         ? 'document.querySelector("#generalPageviews").textContent==="12" && document.querySelector("#general-status").textContent.includes("Primeira visualização")'
         : '["#generalPageviews","#estimatedRate"].every(id=>document.querySelector(id).textContent==="—") && document.querySelector("#general-status").textContent.includes("desativada")');
+      await check('painel distingue cliques de visualizações',
+        'document.querySelector("#dashboard").textContent.includes("Cliques em anúncios e visualizações de página são métricas distintas")');
       const directory = path.join(root,'output','playwright');
       fs.mkdirSync(directory,{recursive:true});
       for (const [label, width, height] of [['desktop',1280,960],['mobile',375,812]]) {

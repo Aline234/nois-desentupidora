@@ -6,11 +6,10 @@ const { waitUntil } = require('@vercel/functions');
 const TIME_ZONE = 'America/Sao_Paulo';
 const DAY = 86400;
 const DEDUPE_TTL = 2 * DAY;
-const GENERAL_DEDUPE_TTL = 600;
 const DAILY_TTL = 90 * DAY;
 const PAGEVIEWS_PER_MINUTE = 120;
-const EVENT_FIELDS = ['pageviews', 'authorized', 'failed', 'generalPageviews'];
-const FIELDS = [...EVENT_FIELDS, 'comparableAuthorized'];
+const EVENT_FIELDS = ['pageviews', 'authorized', 'failed'];
+const FIELDS = [...EVENT_FIELDS, 'generalPageviews', 'comparableAuthorized'];
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 // Duas representações dos mesmos 32 bytes aleatórios, com comparação textual exata.
 const ADMIN_TOKEN = /^(?:[A-Za-z0-9_-]{43}|[A-Fa-f0-9]{64})$/;
@@ -19,30 +18,42 @@ const localDate = new Intl.DateTimeFormat('en-CA', {
 });
 
 // Todas as chaves compartilham um hash tag. Nenhuma contém IP, URL ou token Turnstile.
-const WRITE = `
+const LIMIT_PAGEVIEWS = `
+local function acceptPageview(key, limit)
+  if tonumber(redis.call('GET', key) or '0') >= limit then return false end
+  if redis.call('INCR', key) == 1 then redis.call('EXPIRE', key, 120) end
+  return true
+end
+`;
+
+const WRITE = LIMIT_PAGEVIEWS + `
 local field = ARGV[1]
 if redis.call('HEXISTS', KEYS[1], field) == 1 then return 0 end
 if field == 'failed' and redis.call('HEXISTS', KEYS[1], 'authorized') == 1 then return 0 end
-if field == 'pageviews' or field == 'generalPageviews' then
-  if tonumber(redis.call('GET', KEYS[4]) or '0') >= tonumber(ARGV[4]) then return -1 end
-  if redis.call('INCR', KEYS[4]) == 1 then redis.call('EXPIRE', KEYS[4], 120) end
-end
+if field == 'pageviews' and not acceptPageview(KEYS[4], tonumber(ARGV[4])) then return -1 end
 redis.call('HSET', KEYS[1], field, 1)
 redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2]))
 redis.call('HINCRBY', KEYS[2], field, 1)
 redis.call('EXPIRE', KEYS[2], tonumber(ARGV[3]))
 redis.call('HINCRBY', KEYS[3], field, 1)
-if field == 'generalPageviews' then
-  local started = redis.call('HGET', KEYS[3], 'generalStartedOn')
-  if not started or ARGV[5] < started then
-    redis.call('HSET', KEYS[3], 'generalStartedOn', ARGV[5])
-  end
-elseif field == 'authorized' and ARGV[6] == '1' then
+if field == 'authorized' and ARGV[6] == '1' then
   local started = redis.call('HGET', KEYS[3], 'generalStartedOn')
   if started and ARGV[5] >= started then
     redis.call('HINCRBY', KEYS[2], 'comparableAuthorized', 1)
     redis.call('HINCRBY', KEYS[3], 'comparableAuthorized', 1)
   end
+end
+return 1
+`;
+
+const WRITE_GENERAL = LIMIT_PAGEVIEWS + `
+if not acceptPageview(KEYS[3], tonumber(ARGV[1])) then return -1 end
+redis.call('HINCRBY', KEYS[1], 'generalPageviews', 1)
+redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2]))
+redis.call('HINCRBY', KEYS[2], 'generalPageviews', 1)
+local started = redis.call('HGET', KEYS[2], 'generalStartedOn')
+if not started or ARGV[3] < started then
+  redis.call('HSET', KEYS[2], 'generalStartedOn', ARGV[3])
 end
 return 1
 `;
@@ -97,22 +108,28 @@ async function redis(command) {
 
 async function record(field, id, now = new Date()) {
   if (!EVENT_FIELDS.includes(field) || !isId(id)) throw new MetricsError('invalid_event');
-  const general = field === 'generalPageviews';
-  const collectGeneral = generalPageviewsEnabled();
-  if (general && !collectGeneral) return 0;
   const base = prefix();
-  const group = { pageviews: 'view', generalPageviews: 'general-view' }[field] || 'interaction';
-  const traffic = general ? 'general-traffic' : 'traffic';
+  const group = field === 'pageviews' ? 'view' : 'interaction';
   const date = dayInSaoPaulo(now);
   const keys = [
     `${base}:${group}:${digest(id.toLowerCase()).toString('hex')}`,
     `${base}:day:${date}`,
     `${base}:total`,
-    `${base}:${traffic}:${Math.floor(now.getTime() / 60000)}`
+    `${base}:traffic:${Math.floor(now.getTime() / 60000)}`
   ];
   const result = await redis(['EVAL', WRITE, keys.length, ...keys, field,
-    general ? GENERAL_DEDUPE_TTL : DEDUPE_TTL, DAILY_TTL, PAGEVIEWS_PER_MINUTE, date, Number(collectGeneral)]);
+    DEDUPE_TTL, DAILY_TTL, PAGEVIEWS_PER_MINUTE, date, Number(generalPageviewsEnabled())]);
   if (![1, 0, -1].includes(result)) throw new MetricsError('invalid_write');
+  return result;
+}
+
+async function recordGeneralPageview(now = new Date()) {
+  if (!generalPageviewsEnabled()) return 0;
+  const base = prefix();
+  const date = dayInSaoPaulo(now);
+  const keys = [`${base}:day:${date}`, `${base}:total`, `${base}:general-traffic:${Math.floor(now.getTime() / 60000)}`];
+  const result = await redis(['EVAL', WRITE_GENERAL, keys.length, ...keys, PAGEVIEWS_PER_MINUTE, DAILY_TTL, date]);
+  if (result !== 1 && result !== -1) throw new MetricsError('invalid_write');
   return result;
 }
 
@@ -192,4 +209,4 @@ function authorized(header) {
   return ADMIN_TOKEN.test(token) && timingSafeEqual(digest(token), digest(process.env.METRICS_ADMIN_TOKEN));
 }
 
-module.exports = { enabled, generalPageviewsEnabled, isId, record, recordTurnstile, logFailure, readMetrics, adminConfigured, authorized };
+module.exports = { enabled, isId, record, recordGeneralPageview, recordTurnstile, logFailure, readMetrics, adminConfigured, authorized };
